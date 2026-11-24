@@ -1,11 +1,13 @@
 #include "cloudflare.hpp"
 
+#include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_timer.h>
 
 #include <cctype>
 #include <cstdlib>
 #include <random>
+#include <vector>
 
 #include "json.hpp"
 #include "net.hpp"
@@ -16,6 +18,9 @@ namespace {
 
 constexpr const char* kScriptName = "prometheus-relay";  // one relay for all Project Prometheus apps
 constexpr const char* kCompatibilityDate = "2026-09-01";
+// The relay's TURN key on Cloudflare Realtime (the backup path, since 0.5.0). Made again at each
+// install, the previous ones deleted once the new relay is in place.
+constexpr const char* kTurnKeyName = "Project Prometheus relay";
 
 std::string api_base() {
   // Tests point this at a stand-in for Cloudflare's API.
@@ -82,7 +87,11 @@ std::string suggest_subdomain(const std::string& account_name) {
 std::string signup_url() { return "https://dash.cloudflare.com/sign-up"; }
 
 std::string token_page_url() {
-  const std::string permissions = R"([{"key":"workers_scripts","type":"edit"},{"key":"account_settings","type":"read"}])";
+  // Realtime (formerly Calls) gives the relay its TURN key for the backup path; the dashboard drops a
+  // name it doesn't know, so both are given.
+  const std::string permissions =
+      R"([{"key":"workers_scripts","type":"edit"},{"key":"account_settings","type":"read"},)"
+      R"({"key":"realtime","type":"edit"},{"key":"calls","type":"edit"}])";
   return "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" + url_encode(permissions) +
          "&accountId=*&zoneId=all&name=" + url_encode("Project Prometheus online play");
 }
@@ -156,6 +165,32 @@ Result install_relay(const std::string& raw_token, const std::function<void(cons
                   "whoever set the group up can update its relay";
     return res;
   }
+  // The backup path: a TURN key on Cloudflare Realtime, from which the relay hands the players
+  // short-lived credentials for Cloudflare's TURN servers. Optional: without it (a key made without
+  // Realtime access) the relay works as before.
+  progress("Setting up the backup path...");
+  const std::string turn_base = "/accounts/" + account_id + "/calls/turn_keys";
+  std::vector<std::string> old_turn_keys;
+  std::string turn_id, turn_secret, turn_problem;
+  if (api.call("GET", turn_base)) {
+    for (const auto& k : api.last["result"].array) {
+      if (k["name"].str() == kTurnKeyName && !k["uid"].str().empty()) old_turn_keys.push_back(k["uid"].str());
+    }
+    if (api.call("POST", turn_base, "{\"name\":" + json::quote(kTurnKeyName) + "}")) {
+      turn_id = api.last["result"]["uid"].str();
+      turn_secret = api.last["result"]["key"].str();
+      if (turn_secret.empty()) turn_secret = api.last["result"]["secret"].str();
+    }
+  }
+  if (turn_id.empty() || turn_secret.empty()) {
+    turn_problem = api.status == 401 || api.status == 403 || api.code() == 10000 || api.code() == 9109
+                       ? "this Cloudflare key has no Realtime access"
+                       : api.what();
+    SDL_Log("setup: no TURN key (HTTP %ld, code %d)", api.status, api.code());
+    turn_id.clear();
+    turn_secret.clear();
+  }
+
   progress(keep_key.empty() ? "Installing the relay for your group..." : "Updating your group's relay...");
   const std::string group_key = keep_key.empty() ? new_group_key() : keep_key;
   // The room storage is created once (migration "v1"); later installs only update the code.
@@ -163,7 +198,12 @@ Result install_relay(const std::string& raw_token, const std::function<void(cons
   const std::string tag = exists ? api.last["result"]["default_environment"]["script"]["migration_tag"].str() : "";
   std::string metadata = std::string("{\"main_module\":\"index.js\",\"compatibility_date\":\"") + kCompatibilityDate +
                          "\",\"bindings\":[{\"type\":\"durable_object_namespace\",\"name\":\"ROOMS\",\"class_name\":\"Room\"},"
-                         "{\"type\":\"secret_text\",\"name\":\"GROUP_KEY\",\"text\":" + json::quote(group_key) + "}]";
+                         "{\"type\":\"secret_text\",\"name\":\"GROUP_KEY\",\"text\":" + json::quote(group_key) + "}";
+  if (!turn_id.empty()) {
+    metadata += ",{\"type\":\"plain_text\",\"name\":\"TURN_KEY_ID\",\"text\":" + json::quote(turn_id) + "}"
+                ",{\"type\":\"secret_text\",\"name\":\"TURN_KEY_TOKEN\",\"text\":" + json::quote(turn_secret) + "}";
+  }
+  metadata += "]";
   if (tag != "v1") metadata += ",\"migrations\":{\"new_tag\":\"v1\",\"steps\":[{\"new_sqlite_classes\":[\"Room\"]}]}";
   metadata += "}";
   const std::vector<net::Part> parts = {
@@ -172,8 +212,17 @@ Result install_relay(const std::string& raw_token, const std::function<void(cons
   };
   if (!api.call("PUT", base + "/scripts/" + kScriptName, {}, parts)) {
     res.message = "Cloudflare refused the relay: " + api.what();
+    if (!turn_id.empty()) api.call("DELETE", turn_base + "/" + turn_id);  // not used after all
     return res;
   }
+  // The relay now uses the new TURN key: the ones made for it before go.
+  for (const auto& uid : old_turn_keys) api.call("DELETE", turn_base + "/" + uid);
+  res.backup_path = !turn_id.empty();
+  const std::string backup_note =
+      res.backup_path ? ". The backup path through Cloudflare's TURN servers is on"
+                      : ". The backup path through Cloudflare's TURN servers is off (" + turn_problem +
+                            "): to add it, make a new Cloudflare key with \"Realtime\" (or \"Calls\") set to Edit "
+                            "and press Update again. Online play works without it";
   if (!api.call("POST", base + "/scripts/" + kScriptName + "/subdomain",
                 "{\"enabled\":true,\"previews_enabled\":false}",
                 {}, {"Cloudflare-Workers-Script-Api-Date: 2025-08-01"})) {
@@ -185,7 +234,7 @@ Result install_relay(const std::string& raw_token, const std::function<void(cons
   res.group_key = group_key;
   res.relay_url = "wss://" + relay_host;
   if (!keep_key.empty()) {
-    res.message = "The relay is updated. Your key file stays the same: nobody needs a new one";
+    res.message = "The relay is updated. Your key file stays the same: nobody needs a new one" + backup_note;
     return res;
   }
 
@@ -195,12 +244,12 @@ Result install_relay(const std::string& raw_token, const std::function<void(cons
   for (int i = 0; i < 12 && !stand_in; ++i) {
     const net::Response r = net::request("GET", "https://" + relay_host + "/", {}, {}, {}, 10);
     if (r.status == 200 && r.body.find("Project Prometheus relay") != std::string::npos) {
-      res.message = "Your group is ready";
+      res.message = "Your group is ready" + backup_note;
       return res;
     }
     SDL_Delay(5000);
   }
-  res.message = "Your group is ready. Its new address can take a few minutes to start working";
+  res.message = "Your group is ready. Its new address can take a few minutes to start working" + backup_note;
   return res;
 }
 

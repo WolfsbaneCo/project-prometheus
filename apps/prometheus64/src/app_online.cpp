@@ -1131,7 +1131,8 @@ void App::draw_online() {
     }
     t = step(setup_update_ ? 1 : 2, "Create a key for Project Prometheus",
              "On the page that opens, scroll down and click Continue to summary, then Create Token, then Copy. "
-             "If no permissions are filled in, use the template \"Edit Cloudflare Workers\".",
+             "If no permissions are filled in, use the template \"Edit Cloudflare Workers\" and add Realtime: Edit "
+             "(for the backup path).",
              126 * s);
     online_button(x + inner, t, "Open the key page", s, false, kObTokenPage, true);
     step(setup_update_ ? 2 : 3, "Paste the key here", "It's used once to install the relay and never saved.", 76 * s);
@@ -1153,7 +1154,7 @@ void App::draw_online() {
     } else if (!result.message.empty()) {
       const Color c = result.ok ? rgb(0x2FB45A) : rgb(0xF2C12E);
       float ly = y;
-      for (const auto& line : wrap(ui_, (result.ok ? "Done! " : "") + result.message, 21 * s, inner, false, 3)) {
+      for (const auto& line : wrap(ui_, (result.ok ? "Done! " : "") + result.message, 21 * s, inner, false, 5)) {
         ui_.text(x, ly, line, 21 * s, c, result.ok);
         ly += 30 * s;
       }

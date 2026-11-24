@@ -10,7 +10,8 @@
 
 namespace p64::cloudflare {
 
-// Cloudflare's key page with the two permissions the setup needs already selected.
+// Cloudflare's key page with the permissions the setup needs already selected (Realtime, for the
+// backup path, is optional).
 std::string token_page_url();
 std::string signup_url();
 
@@ -20,6 +21,7 @@ struct Result {
   std::string group_key;  // the new group key, for the key file
   std::string message;    // plain-language outcome or problem
   std::string fix_url;    // a page that fixes the problem, when there is one
+  bool backup_path = false;  // the relay got a TURN key (Cloudflare Realtime) for the backup path
 };
 
 // Blocking, a few seconds: run it on a worker thread. `progress` gets short status lines.

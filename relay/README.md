@@ -76,6 +76,8 @@ Prometheus64 --online-join CODE --online-exit-frame 900                      # n
 
 Both print `online-ram <frame> <sha256>` at that frame, and the two hashes must match. Other test options:
 
+- **TURN credentials:** with the secrets `TURN_KEY_ID` and `TURN_KEY_TOKEN` (a Cloudflare Realtime TURN key; the app's setup creates one when its Cloudflare key has Realtime access), the relay asks Cloudflare for credentials once a day per room and sends them to the players. `TURN_API` points it at a stand-in; `test/turn.test.mjs` is that check (`npm run test:turn`, with the relay started as that file says).
+- `P64_TURN="turn:127.0.0.1:3478?transport=udp|user|password"` gives the app a TURN server of its own (a local coturn), and `P64_DIRECT_ONLY_TURN=1` lets nothing go straight between the apps, so everything that isn't on the relay goes through it. `P64_TEST_TURN` (the same form) runs the TURN part of `direct_tests`.
 - `P64_CLOUDFLARE_API=<url>` points the in-app setup at a stand-in for Cloudflare's API. Use it with `--online-setup <key>`.
 - `--save-key <file>` saves the key file.
 
@@ -101,6 +103,7 @@ Both print `online-ram <frame> <sha256>` at that frame, and the two hashes must 
   - `welcome {code, you, players}`
   - `join {id, name}`
   - `leave {id}`
+  - `turn {urls, username, credential}` (since 0.5.0, right after `welcome`, when the relay has a TURN key): short-lived credentials for Cloudflare's TURN servers, for the apps' backup path. Only `turn:` addresses are passed on.
 
   The host is always id 0. When the host leaves, the room closes with code 4000.
 - **Binary messages** belong to the app.

@@ -57,6 +57,26 @@ string(REPLACE "${P64_SERIAL_OLD}" "${P64_SERIAL_NEW}" P64_SERIAL_PATCHED "${P64
 if(P64_SERIAL_PATCHED STREQUAL P64_SERIAL_PROTO)
   message(FATAL_ERROR "gpSP's serial_proto.c has changed: re-check the link cable timing fix in ${CMAKE_CURRENT_LIST_FILE}")
 endif()
+
+# A second fix (0.5.0): the other game's cable state changes (starting, handshake, connected) kept in
+# order with its data. gpSP applied a change the moment it arrived, ahead of the data packets sent
+# before it and still queued (over a long connection there are several). When the games re-link to
+# enter the Cable Club's trade room, the second Game Boy's pretend master then stopped clocking
+# while its game still had the first's last packets to read, which the game reports as
+# "Communication error" within ten frames; or it finished re-linking on its own, before the real
+# master had, and read the old link's last packets as the new link's (a checksum error). Now a
+# change waits behind the packets sent before it; a game that has left the link drops the old
+# link's remaining packets; and the second Game Boy completes a re-link only once the first has
+# re-linked too. The pieces are in cable_order.cmake.
+function(p64_gpsp_patch var old new)
+  string(FIND "${${var}}" "${old}" at)
+  if(at EQUAL -1)
+    message(FATAL_ERROR "gpSP's serial_proto.c has changed: re-check the cable order fix in cable_order.cmake")
+  endif()
+  string(REPLACE "${old}" "${new}" patched "${${var}}")
+  set(${var} "${patched}" PARENT_SCOPE)
+endfunction()
+include("${CMAKE_CURRENT_LIST_DIR}/cable_order.cmake")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/serial_proto.c" "${P64_SERIAL_PATCHED}")
 
 enable_language(ASM)
@@ -96,3 +116,12 @@ real master makes); the change is in apps/prometheus64/third_party/gpsp/CMakeLis
 Project Prometheus's source.
 Includes the open source GBA BIOS replacement by Normmatt and the VBA/VBA-M team (GPL version 2).
 ")
+
+# The cable order fix checked without a game (cable_order_tests.c), on the patched file.
+if(BUILD_TESTING AND NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  add_executable(gpsp_cable_order_tests cable_order_tests.c ${CMAKE_CURRENT_BINARY_DIR}/serial_proto.c)
+  target_include_directories(gpsp_cable_order_tests PRIVATE ${G} ${G}/libretro ${C}/include)
+  target_compile_definitions(gpsp_cable_order_tests PRIVATE HAVE_STDINT_H __LIBRETRO__ INLINE=inline)
+  target_compile_options(gpsp_cable_order_tests PRIVATE -w)
+  add_test(NAME gpsp_cable_order COMMAND gpsp_cable_order_tests)
+endif()

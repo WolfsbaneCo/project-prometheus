@@ -439,6 +439,12 @@ void Link::on_text(const std::string& text) {
     }
     say_hello(kBroadcast);
     start_core();
+  } else if (t == "turn") {
+    // Credentials for Cloudflare's TURN servers, when the group's relay has a TURN key (0.5.0 on):
+    // the direct path's third way (direct.hpp). Never written to the log.
+    std::vector<std::string> urls;
+    for (const auto& u : v["urls"].array) urls.push_back(u.str());
+    direct_.set_turn(urls, v["username"].str(), v["credential"].str());
   } else if (t == "join") {
     const int id = static_cast<int>(v["id"].num());
     if (auto it = peers_.find(id); it != peers_.end() && it->second.can_resume && core_started_) {
