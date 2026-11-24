@@ -61,7 +61,7 @@ jobs:
         id: cache
         with:
           path: core
-          key: core-windows-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.gba }}-${{ steps.pin.outputs.gb }}-${{ hashFiles('tools/build-core-windows.sh', 'tools/build-gba-core-windows.sh', 'tools/build-gb-core-windows.sh', 'tools/mingw-w64.cmake', 'apps/prometheus64/third_party/gpsp/CMakeLists.txt', 'apps/prometheus64/third_party/gambatte/**', 'apps/prometheus64/third_party/libretro/libretro.h') }}
+          key: core-windows-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.gba }}-${{ steps.pin.outputs.gb }}-${{ hashFiles('tools/build-core-windows.sh', 'tools/build-gba-core-windows.sh', 'tools/build-gb-core-windows.sh', 'tools/mingw-w64.cmake', 'apps/prometheus64/third_party/gpsp/**', 'apps/prometheus64/third_party/gambatte/**', 'apps/prometheus64/third_party/libretro/libretro.h') }}
       - name: Install MinGW-w64
         if: steps.cache.outputs.cache-hit != 'true'
         run: sudo apt-get update && sudo apt-get install -y mingw-w64 nasm
