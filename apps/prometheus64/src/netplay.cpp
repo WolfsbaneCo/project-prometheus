@@ -486,6 +486,12 @@ void Netplay::on_text(const std::string& text) {
       w.u8(kHello).u16(kProtocol).str(versions_).u8(static_cast<unsigned>(my_local_players_)).u8(my_rumble_);
       send(0, w.b);
     }
+  } else if (t == "turn") {
+    // Credentials for Cloudflare's TURN servers, when the group's relay has a TURN key (0.5.0 on):
+    // the direct path's third way (direct.hpp). Never written to the log.
+    std::vector<std::string> urls;
+    for (const auto& u : v["urls"].array) urls.push_back(u.str());
+    direct_.set_turn(urls, v["username"].str(), v["credential"].str());
   } else if (t == "join") {
     Player p;
     p.id = static_cast<int>(v["id"].num());

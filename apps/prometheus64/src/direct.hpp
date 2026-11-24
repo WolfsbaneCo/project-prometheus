@@ -11,6 +11,13 @@
 // in either direction makes the path. That works through most home routers; some mobile and shared
 // connections never let it through, and then the relay alone carries the game, as before.
 //
+// A third way (since 0.5.0), for when the routers let nothing straight through (both "symmetric",
+// as on many mobile and shared connections): an address on Cloudflare's TURN server, which relays
+// UDP to and from the other apps. The relay hands out the credentials when it has a TURN key (it
+// gets one from Update relay). Each app asks the TURN server for an address and offers it with the
+// others; datagrams then go through the TURN servers near each player, over Cloudflare's network.
+// The straight way is used whenever it works; the TURN way carries the data while it doesn't.
+//
 // Every datagram carries both apps' tokens (random, new for each link, exchanged over the relay,
 // which the group's key protects), so nothing else on the internet can talk into a link.
 #pragma once
@@ -44,6 +51,11 @@ class DirectPath {
   // Another player's offer (from the relay). Probing starts at once.
   void set_peer(int id, const std::string& offer);
   void remove_peer(int id);
+  // Credentials for Cloudflare's TURN servers, from the relay ("turn:turn.cloudflare.com:3478?
+  // transport=udp" and the like). The app asks for an address there and adds it to its offer.
+  void set_turn(const std::vector<std::string>& urls, const std::string& username, const std::string& credential);
+  // For the log: "off", "asking 162.159.207.1:3478", "ready at 162.159.207.1:40000"...
+  std::string turn_state() const;
   void clear_peers();
 
   // Every frame: sends probes and keep-alives, reads what arrived. `received` gets each datagram's
@@ -51,12 +63,14 @@ class DirectPath {
   void update(std::vector<std::pair<int, std::string>>& received);
   // The path to this player works now (heard from it within the last few seconds).
   bool up(int id) const;
+  // The path to this player goes through the TURN server just now (the straight way is down).
+  bool relayed(int id) const;
   // Sends a payload straight to a player. False when the path isn't up or the payload is too big
   // for one datagram (the relay carries it then).
   bool send(int id, const std::string& payload);
   // The last measured round trip to the player over this path, in milliseconds (-1: none yet).
   int rtt_ms(int id) const;
-  // For the log: "up 182 ms via 203.0.113.5:51234", "trying 3 addresses", "no offer yet".
+  // For the log: "up 182 ms via 203.0.113.5:51234", "trying 3 addresses; TURN: up 240 ms via ...".
   std::string describe(int id) const;
   static constexpr std::size_t kMaxPayload = 1200;
 

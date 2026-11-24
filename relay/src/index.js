@@ -23,7 +23,13 @@
 // Messages from the apps are binary: the first byte names the recipient (255 = everyone else),
 // the rest is passed on unchanged, with that first byte replaced by the sender's player id
 // (0 = host). [254, 1] from the host is for the relay: the game started, nobody else can join.
-// Messages from the relay itself are JSON text: welcome, join, leave.
+// Messages from the relay itself are JSON text: welcome, join, leave, and turn.
+//
+// A backup path (since 0.5.0): when the relay was installed with a Cloudflare TURN key (the
+// TURN_KEY_ID and TURN_KEY_TOKEN secrets), each player is also sent, right after its welcome,
+// short-lived credentials for Cloudflare's TURN servers ({t: "turn", urls, username, credential}).
+// The apps use them for a path of their own through Cloudflare's network, over UDP, for when
+// their routers don't let them reach each other directly. Older apps ignore the message.
 
 const PROTOCOL = 2;
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -32,6 +38,35 @@ const MAX_PLAYERS = 4; // computers per room, the host included
 const BROADCAST = 255;
 const TO_RELAY = 254;
 const REMEMBER_MS = 120000; // how long a player whose connection closed can come back as itself
+const TURN_TTL_S = 172800; // TURN credentials last 48 hours (Cloudflare's longest)...
+const TURN_REUSE_MS = 86400000; // ...and are handed out for the first 24, so each lasts a whole session
+
+// Cloudflare's TURN credentials for the players, from the TURN key the relay was installed with.
+// Null when there is none, or Cloudflare didn't give any (the apps do without).
+async function turnCredentials(env) {
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_TOKEN) return null;
+  const api = env.TURN_API || "https://rtc.live.cloudflare.com"; // tests point this at a stand-in
+  try {
+    const response = await fetch(`${api}/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.TURN_KEY_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ ttl: TURN_TTL_S }),
+    });
+    if (!response.ok) return null;
+    const body = await response.json();
+    for (const server of body.iceServers || []) {
+      const urls = (Array.isArray(server.urls) ? server.urls : [server.urls]).filter(
+        (u) => typeof u === "string" && u.startsWith("turn:"),
+      );
+      if (urls.length && server.username && server.credential) {
+        return { urls, username: server.username, credential: server.credential };
+      }
+    }
+  } catch {
+    // Cloudflare unreachable for the moment: the players do without
+  }
+  return null;
+}
 
 function randomCode() {
   const bytes = crypto.getRandomValues(new Uint8Array(CODE_LENGTH));
@@ -113,8 +148,19 @@ export default {
 };
 
 export class Room {
-  constructor(ctx) {
+  constructor(ctx, env) {
     this.ctx = ctx; // keep the constructor light: it runs again after hibernation
+    this.env = env;
+  }
+
+  // The TURN credentials for this room's players, asked of Cloudflare once a day at most.
+  async turn() {
+    if (!this.turnCache || Date.now() - this.turnCache.at > TURN_REUSE_MS) {
+      const credentials = await turnCredentials(this.env);
+      if (!credentials) return null;
+      this.turnCache = { at: Date.now(), credentials };
+    }
+    return this.turnCache.credentials;
   }
 
   async fetch(request) {
@@ -193,6 +239,13 @@ export class Room {
       JSON.stringify({ t: "welcome", code, you: id, token, players: players.map((p) => ({ id: p.id, name: p.name })) }),
     );
     for (const ws of sockets) send(ws, JSON.stringify({ t: "join", id, name }));
+    // The backup path's credentials follow the welcome, so they never hold it up.
+    if (this.env && this.env.TURN_KEY_ID) {
+      const sent = this.turn().then((credentials) => {
+        if (credentials) send(server, JSON.stringify({ t: "turn", ...credentials }));
+      });
+      if (this.ctx.waitUntil) this.ctx.waitUntil(sent);
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 

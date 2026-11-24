@@ -118,6 +118,18 @@ jobs:
         run: cmake --build build --parallel
       - name: Tests
         run: ctest --test-dir build --output-on-failure
+      - name: The direct path through a TURN server
+        # coturn on this machine stands in for Cloudflare's TURN servers; nothing goes straight
+        # between the two test apps, so the data has to go through it.
+        run: |
+          sudo apt-get install -y coturn
+          sudo systemctl stop coturn || true
+          turnserver -n --listening-ip=127.0.0.1 --listening-port=3478 --relay-ip=127.0.0.1 --lt-cred-mech \
+            --user=tester:secret --realm=bench.local --allow-loopback-peers --no-tls --no-dtls --no-cli \
+            --log-file=stdout > turn.log 2>&1 &
+          sleep 2
+          P64_TEST_TURN='turn:127.0.0.1:3478?transport=udp|tester|secret' build/apps/prometheus64/direct_tests \
+            || { cat turn.log; exit 1; }
 
   # The online play relay (relay/), run locally by wrangler and checked from outside.
   relay:
@@ -139,6 +151,16 @@ jobs:
           npm run dev > wrangler.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:8787/ > /dev/null && break; sleep 1; done
           npm test || { cat wrangler.log; exit 1; }
+      - name: Test TURN credentials
+        # The relay again, with a TURN key, against a stand-in for Cloudflare's TURN API.
+        run: |
+          pkill -f "wrangler dev" || true
+          pkill -f workerd || true
+          sleep 2
+          npx wrangler dev --port 8787 --var GROUP_KEY:dev-group-key --var TURN_KEY_ID:test-key-id \
+            --var TURN_KEY_TOKEN:test-key-token --var TURN_API:http://127.0.0.1:8788 > wrangler-turn.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8787/ > /dev/null && break; sleep 1; done
+          npm run test:turn || { cat wrangler-turn.log; exit 1; }
 
   # The download for players: one installer that holds the app, the core, fonts and licences.
   app-windows:

@@ -3,7 +3,7 @@
 ; Installs for the current user only, so it needs no administrator rights.
 
 #ifndef AppVersion
-  #define AppVersion "0.4.3"
+  #define AppVersion "0.5.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\stage"

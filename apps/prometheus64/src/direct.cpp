@@ -1,5 +1,7 @@
 #include "direct.hpp"
 
+#include "stun.hpp"
+
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -20,8 +22,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <random>
+#include <set>
 #include <thread>
 
 namespace p64::net {
@@ -55,6 +59,17 @@ constexpr uint64_t kDownAfterNs = 5'000'000'000ull;
 constexpr uint64_t kStunEveryNs = 1'000'000'000ull;
 constexpr int kStunTries = 8;
 constexpr std::size_t kMaxCandidates = 6;
+// The TURN client: requests sent again every half second, five times; an address that couldn't be had
+// asked for again after 30 seconds (then 1, 2 and 4 minutes, where nothing gets through); a
+// permission (which lasts five minutes) renewed after four; a sign of life to the server every 15
+// seconds while nothing else goes there. Data goes through the TURN server as well as straight once
+// the straight way has been quiet for a second and a half.
+constexpr uint64_t kTurnResendNs = 500'000'000ull;
+constexpr int kTurnTries = 5;
+constexpr uint64_t kTurnRetryNs = 30'000'000'000ull;
+constexpr uint64_t kPermissionRefreshNs = 240'000'000'000ull;
+constexpr uint64_t kTurnKeepAliveNs = 15'000'000'000ull;
+constexpr uint64_t kQuietNs = 1'500'000'000ull;
 // Public STUN servers (they only tell a computer the address they see it at).
 constexpr const char* kStunServers[][2] = {
     {"stun.cloudflare.com", "3478"}, {"stun.l.google.com", "19302"}, {"stun1.l.google.com", "19302"}};
@@ -186,6 +201,28 @@ socket_t open_socket(int family, uint16_t port, uint16_t& bound_port) {
   return s;
 }
 
+// Whether an IPv4 address is one only a home network or this computer can reach (TURN servers
+// refuse those as peers).
+bool private_v4(const Addr& a) {
+  if (a.family() != AF_INET) return false;
+  const uint32_t ip = ntohl(reinterpret_cast<const sockaddr_in*>(&a.sa)->sin_addr.s_addr);
+  const uint32_t first = ip >> 24, second = (ip >> 16) & 255;
+  return first == 10 || first == 127 || first == 0 || (first == 172 && second >= 16 && second < 32) ||
+         (first == 192 && second == 168) || (first == 169 && second == 254) || (first == 100 && second >= 64 && second < 128);
+}
+
+std::string ip_of(const Addr& a) {
+  const std::string t = addr_text(a);
+  return t.substr(0, t.rfind(':'));
+}
+
+std::string random_transaction() {
+  std::random_device rd;
+  std::string t(12, '\0');
+  for (auto& c : t) c = static_cast<char>(rd());
+  return t;
+}
+
 }  // namespace
 
 struct DirectPath::Impl {
@@ -206,30 +243,351 @@ struct DirectPath::Impl {
   uint64_t stun_ns = 0;
   int stun_sent = 0;
 
-  struct Peer {
-    uint64_t token = 0;
-    std::vector<Addr> candidates;
+  // One way to a player: straight between the two computers, or through Cloudflare's TURN server.
+  struct Route {
     bool up = false;
-    Addr addr;
+    Addr addr;  // where its datagrams come from (for the TURN route: as the TURN server sees it)
     uint64_t heard_ns = 0, probe_ns = 0, ping_ns = 0;
     int rtt = -1;
   };
+  struct Peer {
+    uint64_t token = 0;
+    std::vector<Addr> candidates;
+    std::vector<Addr> relays;  // of those, the ones that are the player's own TURN address
+    Route direct, turn;
+  };
   std::map<int, Peer> peers;
-  // Test mode (P64_DIRECT_MUTE="40-100"): from 40 to 100 seconds after start the path neither sends
-  // nor hears anything, as if the routers had stopped letting it through.
+
+  // The TURN client (RFC 8656): an address on Cloudflare's TURN server that relays UDP to and from
+  // the other players, for when the routers between two computers let nothing straight through.
+  struct Request {
+    uint16_t type = 0;
+    std::vector<stun::Attr> attrs;  // without the credential, which is added when sent
+    std::string ip;                 // CreatePermission: for whom
+    uint64_t sent_ns = 0;
+    int tries = 0, auth_tries = 0;
+  };
+  struct Turn {
+    enum class State { Off, Resolving, Allocating, Ready, Failed };
+    State state = State::Off;
+    std::string user, pass, realm, nonce, key;
+    std::vector<std::pair<std::string, std::string>> servers;  // host, port (UDP)
+    std::vector<Addr> addrs;                                   // looked up, in the servers' order
+    std::size_t at = 0;                                        // the one being tried
+    Addr server;
+    std::thread resolver;
+    std::atomic<bool> resolved{false};
+    std::string relayed;  // our address on the TURN server, "ip:port"
+    uint64_t lifetime_s = 600, refresh_ns = 0, sent_ns = 0, failed_ns = 0;
+    std::map<std::string, Request> pending;  // by transaction
+    std::map<std::string, uint64_t> perms;   // peer IP -> when the server answered (0: asked)
+    std::set<std::string> refused;           // peer IPs it won't relay to
+    int failures = 0;                        // addresses not had in a row
+    bool private_ok = false;                 // the server is on this computer or network (the bench)
+  } turn;
+
+  // Test modes. P64_DIRECT_MUTE="40-100": from 40 to 100 seconds after start the path neither sends
+  // nor hears anything, as if the routers had stopped letting it through. P64_DIRECT_ONLY_TURN=1:
+  // nothing goes straight to another player's computer, only through the TURN server (as between
+  // two routers that let nothing through).
   uint64_t started_ns = 0, mute_from_ns = 0, mute_to_ns = 0;
+  bool only_turn = false;
   bool muted(uint64_t now) const { return mute_to_ns && now - started_ns >= mute_from_ns && now - started_ns < mute_to_ns; }
 
-  void datagram(const Addr& to, uint8_t kind, uint64_t their_token, const std::string& payload = {}) {
-    if (muted(SDL_GetTicksNS())) return;
-    const socket_t s = to.family() == AF_INET6 ? sock6 : sock;
-    if (s == kNoSocket) return;
+  std::string datagram_bytes(uint8_t kind, uint64_t their_token, const std::string& payload) const {
     std::string d(kMagic, 4);
     d += static_cast<char>(kind);
     put64(d, token);
     put64(d, their_token);
     d += payload;
-    sendto(s, d.data(), static_cast<int>(d.size()), 0, to.ptr(), to.len);
+    return d;
+  }
+
+  void send_raw(const Addr& to, const std::string& d) {
+    const socket_t s = to.family() == AF_INET6 ? sock6 : sock;
+    if (s != kNoSocket) sendto(s, d.data(), static_cast<int>(d.size()), 0, to.ptr(), to.len);
+  }
+
+  // A datagram to a player, straight or through the TURN server.
+  void datagram(const Addr& to, bool via_turn, uint8_t kind, uint64_t their_token, const std::string& payload = {}) {
+    if (muted(SDL_GetTicksNS())) return;
+    const std::string d = datagram_bytes(kind, their_token, payload);
+    if (!via_turn) {
+      if (!only_turn) send_raw(to, d);
+      return;
+    }
+    if (turn.state != Turn::State::Ready || to.family() != AF_INET) return;
+    turn.sent_ns = SDL_GetTicksNS();
+    send_raw(turn.server, stun::encode(stun::kSendIndication, random_transaction(),
+                                       {{stun::kXorPeerAddress, stun::xor_address(addr_text(to))}, {stun::kData, d}}));
+  }
+
+  // --- TURN ---
+
+  void turn_request(uint16_t type, std::vector<stun::Attr> attrs, const std::string& ip, uint64_t now) {
+    Request r;
+    r.type = type;
+    r.attrs = std::move(attrs);
+    r.ip = ip;
+    const std::string tx = random_transaction();
+    turn_send(tx, r, now);
+    turn.pending[tx] = std::move(r);
+  }
+
+  void turn_send(const std::string& tx, Request& r, uint64_t now) {
+    std::vector<stun::Attr> attrs = r.attrs;
+    std::string key;
+    if (!turn.nonce.empty()) {
+      attrs.push_back({stun::kUsername, turn.user});
+      attrs.push_back({stun::kRealm, turn.realm});
+      attrs.push_back({stun::kNonce, turn.nonce});
+      key = turn.key;
+    }
+    r.sent_ns = now;
+    ++r.tries;
+    turn.sent_ns = now;
+    if (!muted(now)) send_raw(turn.server, stun::encode(r.type, tx, attrs, key));
+  }
+
+  void turn_allocate(uint64_t now) {
+    turn.pending.clear();
+    turn.perms.clear();
+    turn.state = Turn::State::Allocating;
+    turn.server = turn.addrs[turn.at];
+    // REQUESTED-TRANSPORT: UDP (17).
+    turn_request(stun::kAllocateRequest, {{stun::kRequestedTransport, std::string("\x11\0\0\0", 4)}}, {}, now);
+    SDL_Log("direct path: asking the TURN server %s for an address", addr_text(turn.server).c_str());
+  }
+
+  void turn_lost(const char* why, uint64_t now) {
+    if (!turn.relayed.empty()) changed = true;
+    turn.relayed.clear();
+    turn.pending.clear();
+    turn.perms.clear();
+    turn.refused.clear();
+    for (auto& [id, p] : peers) p.turn.up = false;
+    turn.state = Turn::State::Failed;
+    turn.failed_ns = now;
+    ++turn.failures;
+    SDL_Log("direct path: TURN %s; trying again in %llu s", why,
+            static_cast<unsigned long long>(turn_retry_ns() / 1'000'000'000ull));
+  }
+
+  uint64_t turn_retry_ns() const { return kTurnRetryNs << std::min(std::max(turn.failures - 1, 0), 3); }
+
+  // The server may relay to and from this address (a player's), for the next five minutes.
+  void turn_permit(const Addr& a, uint64_t now) {
+    if (turn.state != Turn::State::Ready || a.family() != AF_INET || (private_v4(a) && !turn.private_ok)) return;
+    const std::string ip = ip_of(a);
+    const auto it = turn.perms.find(ip);
+    if (it != turn.perms.end() && (it->second == 0 || now - it->second < kPermissionRefreshNs)) return;
+    turn.perms[ip] = 0;
+    turn_request(stun::kCreatePermissionRequest, {{stun::kXorPeerAddress, stun::xor_address(ip + ":1")}}, ip, now);
+  }
+
+  // What came from the TURN server. False when it isn't TURN's (a STUN answer to the address question).
+  bool turn_message(const std::string& data, uint64_t now, std::vector<std::pair<int, std::string>>& received) {
+    stun::Message m;
+    if (!stun::decode(data, m)) return false;
+    if (m.type == stun::kDataIndication) {
+      const std::string* peer = m.get(stun::kXorPeerAddress);
+      const std::string* payload = m.get(stun::kData);
+      Addr from;
+      if (peer && payload && parse_addr(stun::read_xor_address(*peer), from)) on_datagram(*payload, from, true, now, received);
+      return true;
+    }
+    const auto it = turn.pending.find(m.transaction);
+    if (it == turn.pending.end()) return false;
+    Request r = it->second;
+    turn.pending.erase(it);
+    const int error = m.error();
+    if (error == 401 || error == 438) {
+      // Asked to sign with the server's realm and a (new) nonce.
+      const std::string* realm = m.get(stun::kRealm);
+      const std::string* nonce = m.get(stun::kNonce);
+      if (nonce && r.auth_tries < 2) {
+        if (realm) turn.realm = *realm;
+        turn.nonce = *nonce;
+        turn.key = stun::long_term_key(turn.user, turn.realm, turn.pass);
+        ++r.auth_tries;
+        r.tries = 0;
+        const std::string tx = random_transaction();
+        turn_send(tx, r, now);
+        turn.pending[tx] = std::move(r);
+        return true;
+      }
+    }
+    const bool ok = (m.type & 0x0110) == 0x0100;
+    if (ok && m.get(stun::kMessageIntegrity) && !stun::integrity_ok(data, turn.key)) {
+      SDL_Log("direct path: an answer from the TURN server isn't signed right; ignored");
+      return true;
+    }
+    switch (r.type) {
+      case stun::kAllocateRequest:
+        if (ok) {
+          const std::string* rel = m.get(stun::kXorRelayedAddress);
+          turn.relayed = rel ? stun::read_xor_address(*rel) : std::string();
+          if (turn.relayed.empty()) {
+            turn_lost("gave no address", now);
+            break;
+          }
+          if (const std::string* life = m.get(stun::kLifetime); life && life->size() == 4) {
+            uint32_t secs = 0;
+            for (int i = 0; i < 4; ++i) secs = secs << 8 | static_cast<uint8_t>((*life)[i]);
+            turn.lifetime_s = std::max<uint32_t>(secs, 60);  // refreshed at half of it
+          }
+          turn.state = Turn::State::Ready;
+          turn.failures = 0;
+          turn.refresh_ns = now;
+          changed = true;
+          SDL_Log("direct path: the TURN server relays for this computer at %s (for %llu s at a time)",
+                  turn.relayed.c_str(), static_cast<unsigned long long>(turn.lifetime_s));
+          for (auto& [id, p] : peers) {
+            for (const auto& c : p.candidates) turn_permit(c, now);
+          }
+        } else {
+          SDL_Log("direct path: the TURN server refused an address (error %d)", error);
+          turn_lost("refused", now);
+        }
+        break;
+      case stun::kRefreshRequest:
+        if (ok) {
+          turn.refresh_ns = now;
+        } else {
+          turn_lost("dropped this computer's address", now);
+        }
+        break;
+      case stun::kCreatePermissionRequest:
+        turn.perms[r.ip] = now;  // asked again when the permission runs out
+        if (ok) {
+          turn.refused.erase(r.ip);
+        } else if (turn.refused.insert(r.ip).second) {
+          SDL_Log("direct path: the TURN server won't relay to %s (error %d)", r.ip.c_str(), error);
+        }
+        break;
+      default:
+        break;
+    }
+    return true;
+  }
+
+  void turn_update(uint64_t now) {
+    if (turn.state == Turn::State::Resolving && turn.resolved) {
+      if (turn.resolver.joinable()) turn.resolver.join();
+      if (turn.addrs.empty()) {
+        turn_lost("server's name couldn't be looked up", now);
+      } else {
+        turn.at = 0;
+        turn_allocate(now);
+      }
+    }
+    if (turn.state == Turn::State::Failed && now - turn.failed_ns >= turn_retry_ns() && !turn.addrs.empty()) {
+      turn.at = 0;
+      turn_allocate(now);
+    }
+    // Requests not answered are sent again; an address request that keeps failing tries the next
+    // server address (another port).
+    for (auto it = turn.pending.begin(); it != turn.pending.end();) {
+      Request& r = it->second;
+      if (now - r.sent_ns < kTurnResendNs) {
+        ++it;
+        continue;
+      }
+      if (r.tries < kTurnTries) {
+        turn_send(it->first, r, now);
+        ++it;
+        continue;
+      }
+      const Request gone = r;
+      it = turn.pending.erase(it);
+      if (gone.type == stun::kAllocateRequest) {
+        if (++turn.at < turn.addrs.size()) {
+          turn_allocate(now);
+        } else {
+          turn_lost("server didn't answer", now);
+        }
+        return;
+      }
+      if (gone.type == stun::kRefreshRequest) {
+        turn_lost("server stopped answering", now);
+        return;
+      }
+      if (gone.type == stun::kCreatePermissionRequest) turn.perms.erase(gone.ip);
+    }
+    if (turn.state != Turn::State::Ready) return;
+    if (now - turn.refresh_ns >= turn.lifetime_s * 1'000'000'000ull / 2 &&
+        std::none_of(turn.pending.begin(), turn.pending.end(), [](const auto& p) { return p.second.type == stun::kRefreshRequest; })) {
+      turn.refresh_ns = now;  // asked; set again by the answer
+      turn_request(stun::kRefreshRequest, {}, {}, now);
+    }
+    for (auto& [id, p] : peers) {
+      for (const auto& c : p.candidates) turn_permit(c, now);
+    }
+    // Keeps this router's door to the TURN server open while nothing else goes through it.
+    if (now - turn.sent_ns >= kTurnKeepAliveNs) {
+      turn.sent_ns = now;
+      send_raw(turn.server, stun::encode(stun::kBindingRequest, random_transaction(), {}));
+    }
+  }
+
+  // --- datagrams from the other players ---
+
+  void on_datagram(const std::string& data, const Addr& from, bool via_turn, uint64_t now,
+                   std::vector<std::pair<int, std::string>>& received) {
+    if (data.size() < kHeader || std::memcmp(data.data(), kMagic, 4) != 0) return;
+    const uint8_t kind = static_cast<uint8_t>(data[4]);
+    const uint64_t from_token = get64(data.data() + 5), to_token = get64(data.data() + 13);
+    if (to_token != token) return;
+    auto it = std::find_if(peers.begin(), peers.end(), [&](const auto& p) { return p.second.token == from_token; });
+    if (it == peers.end()) return;
+    Peer& p = it->second;
+    Route& route = via_turn ? p.turn : p.direct;
+    route.heard_ns = now;
+    if (!route.up || !same(route.addr, from)) {
+      if (!route.up) {
+        SDL_Log("direct path: player %d reached %s at %s", it->first, via_turn ? "through the TURN server" : "directly",
+                addr_text(from).c_str());
+      }
+      route.addr = from;
+      route.up = true;
+      route.ping_ns = 0;
+    }
+    if (kind == kProbe) {
+      datagram(from, via_turn, kAck, p.token);
+    } else if (kind == kPing) {
+      datagram(from, via_turn, kPong, p.token, data.substr(kHeader));
+    } else if (kind == kPong && data.size() >= kHeader + 8) {
+      const uint64_t sent = get64(data.data() + kHeader);
+      if (sent <= now) route.rtt = static_cast<int>((now - sent) / 1'000'000ull);
+    } else if (kind == kData) {
+      received.emplace_back(it->first, data.substr(kHeader));
+    }
+  }
+
+  void keep_route(int id, Peer& p, Route& route, bool via_turn, uint64_t now) {
+    if (route.up && now > route.heard_ns && now - route.heard_ns > kDownAfterNs) {
+      route.up = false;
+      SDL_Log("direct path: player %d silent %s for %llu s", id, via_turn ? "through the TURN server" : "directly",
+              static_cast<unsigned long long>((now - route.heard_ns) / 1'000'000'000ull));
+    }
+    if (!route.up && now - route.probe_ns >= kProbeEveryNs) {
+      route.probe_ns = now;
+      for (const auto& c : p.candidates) {
+        if (!via_turn) {
+          datagram(c, false, kProbe, p.token);
+        } else if (c.family() == AF_INET) {
+          const std::string ip = ip_of(c);
+          const auto perm = turn.perms.find(ip);
+          if (perm != turn.perms.end() && perm->second != 0 && !turn.refused.count(ip)) datagram(c, true, kProbe, p.token);
+        }
+      }
+    }
+    if (route.up && now - route.ping_ns >= kPingEveryNs) {
+      route.ping_ns = now;
+      std::string ts;
+      put64(ts, now);
+      datagram(route.addr, via_turn, kPing, p.token, ts);
+    }
   }
 };
 
@@ -251,6 +609,8 @@ bool DirectPath::start() {
       d.mute_to_ns = static_cast<uint64_t>(b * 1e9);
     }
   }
+  const char* only = std::getenv("P64_DIRECT_ONLY_TURN");
+  d.only_turn = only && *only && *only != '0';
   d.token = random64();
   d.local.clear();
   // IPv6 first: no router changes the address on the way, so it is the likeliest to get through.
@@ -290,13 +650,20 @@ bool DirectPath::start() {
   });
   std::string where;
   for (const auto& a : d.local) where += (where.empty() ? "" : ", ") + a;
-  SDL_Log("direct path: listening (%s)", where.c_str());
+  SDL_Log("direct path: listening (%s)%s", where.c_str(), d.only_turn ? " [test: only through TURN]" : "");
+  // The bench sets a TURN server of its own: "turn:127.0.0.1:3478?transport=udp|user|password".
+  if (const char* t = std::getenv("P64_TURN")) {
+    const std::string v = t;
+    const auto a = v.find('|'), b = v.rfind('|');
+    if (a != std::string::npos && b > a) set_turn({v.substr(0, a)}, v.substr(a + 1, b - a - 1), v.substr(b + 1));
+  }
   return true;
 }
 
 void DirectPath::stop() {
   Impl& d = *impl_;
   if (d.resolver.joinable()) d.resolver.join();
+  if (d.turn.resolver.joinable()) d.turn.resolver.join();
   if (d.sock != kNoSocket) close_socket(d.sock);
   if (d.sock6 != kNoSocket) close_socket(d.sock6);
   d.sock = d.sock6 = kNoSocket;
@@ -304,15 +671,94 @@ void DirectPath::stop() {
   d.stun.clear();
   d.public_addr.clear();
   d.local.clear();
+  d.turn.state = Impl::Turn::State::Off;
+  d.turn.pending.clear();
+  d.turn.perms.clear();
+  d.turn.refused.clear();
+  d.turn.failures = 0;
+  d.turn.relayed.clear();
+  d.turn.addrs.clear();
+  d.turn.user.clear();
+  d.turn.nonce.clear();
+  d.turn.key.clear();
 }
 
 bool DirectPath::running() const { return impl_->sock != kNoSocket; }
+
+void DirectPath::set_turn(const std::vector<std::string>& urls, const std::string& username, const std::string& credential) {
+  Impl& d = *impl_;
+  if (d.sock == kNoSocket || username.empty() || credential.empty()) return;
+  // An address the server gave stays tied to the credentials it was asked with: new ones (handed out
+  // again after a reconnection) are used only once it is lost.
+  if (d.turn.state == Impl::Turn::State::Allocating || d.turn.state == Impl::Turn::State::Ready) return;
+  if (d.turn.resolver.joinable()) d.turn.resolver.join();
+  d.turn.user = username;
+  d.turn.pass = credential;
+  d.turn.realm.clear();
+  d.turn.nonce.clear();
+  d.turn.key.clear();
+  d.turn.servers.clear();
+  // "turn:host:port?transport=udp" (UDP only: the relay itself is the path over TCP).
+  for (const auto& u : urls) {
+    if (u.rfind("turn:", 0) != 0) continue;
+    std::string rest = u.substr(5);
+    const auto q = rest.find('?');
+    const std::string query = q == std::string::npos ? std::string() : rest.substr(q + 1);
+    if (q != std::string::npos) rest.resize(q);
+    if (!query.empty() && query.find("transport=udp") == std::string::npos) continue;
+    const auto colon = rest.rfind(':');
+    const std::string host = colon == std::string::npos ? rest : rest.substr(0, colon);
+    const std::string port = colon == std::string::npos ? "3478" : rest.substr(colon + 1);
+    if (!host.empty() && host.size() < 256) d.turn.servers.emplace_back(host, port);
+  }
+  if (d.turn.servers.empty()) return;
+  d.turn.state = Impl::Turn::State::Resolving;
+  d.turn.resolved = false;
+  d.turn.addrs.clear();
+  auto servers = d.turn.servers;
+  d.turn.resolver = std::thread([&d, servers] {
+    std::vector<Addr> found;
+    for (const auto& [host, port] : servers) {
+      addrinfo hints{};
+      hints.ai_family = AF_INET;
+      hints.ai_socktype = SOCK_DGRAM;
+      addrinfo* res = nullptr;
+      if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) == 0 && res) {
+        Addr a;
+        std::memcpy(&a.sa, res->ai_addr, res->ai_addrlen);
+        a.len = static_cast<socklen_t>(res->ai_addrlen);
+        found.push_back(a);
+        freeaddrinfo(res);
+      }
+    }
+    std::lock_guard<std::mutex> lock(d.mutex);
+    d.turn.addrs = std::move(found);
+    d.turn.private_ok = !d.turn.addrs.empty() && private_v4(d.turn.addrs[0]);
+    d.turn.resolved = true;
+  });
+  SDL_Log("direct path: TURN credentials received (%zu server address%s)", d.turn.servers.size(),
+          d.turn.servers.size() == 1 ? "" : "es");
+}
+
+std::string DirectPath::turn_state() const {
+  const Impl::Turn& t = impl_->turn;
+  switch (t.state) {
+    case Impl::Turn::State::Off: return "off";
+    case Impl::Turn::State::Resolving: return "looking up the server";
+    case Impl::Turn::State::Allocating: return "asking " + addr_text(t.server);
+    case Impl::Turn::State::Ready: return "ready at " + t.relayed;
+    case Impl::Turn::State::Failed: return "not available for now";
+  }
+  return {};
+}
 
 std::string DirectPath::offer() const {
   const Impl& d = *impl_;
   if (d.sock == kNoSocket) return {};
   std::string out = "v1;" + hex64(d.token);
   if (!d.public_addr.empty()) out += ";" + d.public_addr;
+  // The TURN address, marked "r" (apps before 0.5.0 can't read it and skip it).
+  if (!d.turn.relayed.empty()) out += ";r" + d.turn.relayed;
   for (const auto& a : d.local) out += ";" + a;
   return out;
 }
@@ -341,11 +787,18 @@ void DirectPath::set_peer(int id, const std::string& offer) {
   if (p.token != token) p = Impl::Peer{};  // a new link from that player
   p.token = token;
   p.candidates.clear();
+  p.relays.clear();
   for (std::size_t i = 2; i < parts.size() && p.candidates.size() < kMaxCandidates; ++i) {
+    const bool relay = !parts[i].empty() && parts[i][0] == 'r';
     Addr a;
-    if (parse_addr(parts[i], a) && (a.family() == AF_INET || d.sock6 != kNoSocket)) p.candidates.push_back(a);
+    if (parse_addr(relay ? parts[i].substr(1) : parts[i], a) && (a.family() == AF_INET || d.sock6 != kNoSocket)) {
+      p.candidates.push_back(a);
+      if (relay) p.relays.push_back(a);
+    }
   }
-  p.probe_ns = 0;  // probe now
+  p.direct.probe_ns = p.turn.probe_ns = 0;  // probe now
+  const uint64_t now = SDL_GetTicksNS();
+  for (const auto& c : p.candidates) d.turn_permit(c, now);
 }
 
 void DirectPath::remove_peer(int id) { impl_->peers.erase(id); }
@@ -365,6 +818,7 @@ void DirectPath::update(std::vector<std::pair<int, std::string>>& received) {
     std::lock_guard<std::mutex> lock(d.mutex);
     for (const auto& s : d.stun) sendto(d.sock, req.data(), static_cast<int>(req.size()), 0, s.ptr(), s.len);
   }
+  d.turn_update(now);
 
   char buf[2048];
   for (const socket_t sock : {d.sock, d.sock6}) {
@@ -376,6 +830,9 @@ void DirectPath::update(std::vector<std::pair<int, std::string>>& received) {
       if (got <= 0) break;
       if (d.muted(now)) continue;
       const std::string data(buf, static_cast<std::size_t>(got));
+      const bool from_turn = d.turn.state != Impl::Turn::State::Off && d.turn.state != Impl::Turn::State::Resolving &&
+                             same(from, d.turn.server);
+      if (from_turn && d.turn_message(data, now, received)) continue;
       if (data.size() >= 20 && static_cast<uint8_t>(data[0]) == 0x01 && static_cast<uint8_t>(data[1]) == 0x01) {
         const std::string mapped = stun_mapped_address(data, d.transaction);
         if (!mapped.empty() && mapped != d.public_addr) {
@@ -385,77 +842,77 @@ void DirectPath::update(std::vector<std::pair<int, std::string>>& received) {
         }
         continue;
       }
-      if (data.size() < kHeader || std::memcmp(data.data(), kMagic, 4) != 0) continue;
-      const uint8_t kind = static_cast<uint8_t>(data[4]);
-      const uint64_t from_token = get64(data.data() + 5), to_token = get64(data.data() + 13);
-      if (to_token != d.token) continue;
-      auto it = std::find_if(d.peers.begin(), d.peers.end(), [&](const auto& p) { return p.second.token == from_token; });
-      if (it == d.peers.end()) continue;
-      Impl::Peer& p = it->second;
-      p.heard_ns = now;
-      if (!p.up || !same(p.addr, from)) {
-        if (!p.up) SDL_Log("direct path: player %d reached directly at %s", it->first, addr_text(from).c_str());
-        p.addr = from;
-        p.up = true;
-        p.ping_ns = 0;
-      }
-      if (kind == kProbe) {
-        d.datagram(from, kAck, p.token);
-      } else if (kind == kPing) {
-        d.datagram(from, kPong, p.token, data.substr(kHeader));
-      } else if (kind == kPong && data.size() >= kHeader + 8) {
-        const uint64_t sent = get64(data.data() + kHeader);
-        if (sent <= now) p.rtt = static_cast<int>((now - sent) / 1'000'000ull);
-      } else if (kind == kData) {
-        received.emplace_back(it->first, data.substr(kHeader));
-      }
+      if (d.only_turn) continue;
+      d.on_datagram(data, from, false, now, received);
     }
   }
 
   for (auto& [id, p] : d.peers) {
-    if (p.up && now > p.heard_ns && now - p.heard_ns > kDownAfterNs) {
-      p.up = false;
-      SDL_Log("direct path: player %d silent for %llu s: the relay carries the link alone", id,
-              static_cast<unsigned long long>((now - p.heard_ns) / 1'000'000'000ull));
-    }
-    if (!p.up && now - p.probe_ns >= kProbeEveryNs) {
-      p.probe_ns = now;
-      for (const auto& c : p.candidates) d.datagram(c, kProbe, p.token);
-    }
-    if (p.up && now - p.ping_ns >= kPingEveryNs) {
-      p.ping_ns = now;
-      std::string ts;
-      put64(ts, now);
-      d.datagram(p.addr, kPing, p.token, ts);
+    d.keep_route(id, p, p.direct, false, now);
+    if (d.turn.state == Impl::Turn::State::Ready) {
+      d.keep_route(id, p, p.turn, true, now);
+    } else if (p.turn.up) {
+      p.turn.up = false;
     }
   }
 }
 
 bool DirectPath::up(int id) const {
   const auto it = impl_->peers.find(id);
-  return it != impl_->peers.end() && it->second.up;
+  return it != impl_->peers.end() && (it->second.direct.up || it->second.turn.up);
+}
+
+bool DirectPath::relayed(int id) const {
+  const auto it = impl_->peers.find(id);
+  return it != impl_->peers.end() && !it->second.direct.up && it->second.turn.up;
 }
 
 bool DirectPath::send(int id, const std::string& payload) {
   Impl& d = *impl_;
   const auto it = d.peers.find(id);
-  if (d.sock == kNoSocket || it == d.peers.end() || !it->second.up || payload.size() > kMaxPayload) return false;
-  d.datagram(it->second.addr, kData, it->second.token, payload);
-  return true;
+  if (d.sock == kNoSocket || it == d.peers.end() || payload.size() > kMaxPayload) return false;
+  Impl::Peer& p = it->second;
+  const uint64_t now = SDL_GetTicksNS();
+  bool sent = false;
+  if (p.direct.up) {
+    d.datagram(p.direct.addr, false, kData, p.token, payload);
+    sent = true;
+  }
+  // Through the TURN server too while the straight way is down or has gone quiet for a moment.
+  if (p.turn.up && (!p.direct.up || now - p.direct.heard_ns > kQuietNs)) {
+    d.datagram(p.turn.addr, true, kData, p.token, payload);
+    sent = true;
+  }
+  return sent;
 }
 
 int DirectPath::rtt_ms(int id) const {
   const auto it = impl_->peers.find(id);
-  return it == impl_->peers.end() ? -1 : it->second.rtt;
+  if (it == impl_->peers.end()) return -1;
+  const Impl::Peer& p = it->second;
+  if (p.direct.up && p.direct.rtt >= 0) return p.direct.rtt;
+  return p.turn.up ? p.turn.rtt : p.direct.rtt;
 }
 
 std::string DirectPath::describe(int id) const {
-  const auto it = impl_->peers.find(id);
+  const Impl& d = *impl_;
+  const auto it = d.peers.find(id);
   if (!running()) return "off";
-  if (it == impl_->peers.end()) return "no offer yet";
+  if (it == d.peers.end()) return "no offer yet";
   const Impl::Peer& p = it->second;
-  if (p.up) return "up" + (p.rtt >= 0 ? " " + std::to_string(p.rtt) + " ms" : std::string()) + " via " + addr_text(p.addr);
-  return "trying " + std::to_string(p.candidates.size()) + " address" + (p.candidates.size() == 1 ? "" : "es");
+  const auto ms = [](int rtt) { return rtt >= 0 ? " " + std::to_string(rtt) + " ms" : std::string(); };
+  std::string out;
+  if (p.direct.up) {
+    const bool their_turn = std::any_of(p.relays.begin(), p.relays.end(), [&](const Addr& r) { return same(r, p.direct.addr); });
+    out = "up" + ms(p.direct.rtt) + " via " + addr_text(p.direct.addr) + (their_turn ? " (their TURN address)" : "");
+  } else {
+    out = "trying " + std::to_string(p.candidates.size()) + " address" + (p.candidates.size() == 1 ? "" : "es");
+  }
+  if (d.turn.state != Impl::Turn::State::Off) {
+    out += "; TURN: ";
+    out += p.turn.up ? "up" + ms(p.turn.rtt) + " via " + addr_text(p.turn.addr) : turn_state();
+  }
+  return out;
 }
 
 std::string DirectPath::stun_request(const uint8_t transaction[12]) {

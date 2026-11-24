@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "wrangler dev --port 8787 --var GROUP_KEY:dev-group-key",
     "deploy": "wrangler deploy",
-    "test": "node test/relay.test.mjs"
+    "test": "node test/relay.test.mjs",
+    "test:turn": "node test/turn.test.mjs"
   },
   "devDependencies": {
     "wrangler": "4.153.0"
