@@ -126,7 +126,9 @@ const char* fill_mode_name(FillMode m) {
 
 GLuint Video::compile(GLenum type, const char* src, std::string& error) {
   GLuint s = gl::glCreateShader(type);
-  gl::glShaderSource(s, 1, &src, nullptr);
+  const std::string text = gl::shader(src);
+  const char* t = text.c_str();
+  gl::glShaderSource(s, 1, &t, nullptr);
   gl::glCompileShader(s);
   GLint ok = 0;
   gl::glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
@@ -335,6 +337,12 @@ void Video::software_frame(const void* data, unsigned width, unsigned height, st
     frame_h_ = height;
     return;
   }
+  if (gl::es && format != RETRO_PIXEL_FORMAT_XRGB8888) {
+    // OpenGL ES takes 8-bit colour into this texture only: the 16-bit formats are widened first.
+    to_xrgb(data, width, height, pitch, format, es_frame_);
+    upload_sw(es_frame_.data(), width, height, width, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV);
+    return;
+  }
   GLenum fmt = GL_BGRA, type = GL_UNSIGNED_INT_8_8_8_8_REV;
   unsigned bpp = 4;
   if (format == RETRO_PIXEL_FORMAT_RGB565) {
@@ -357,6 +365,17 @@ void Video::upload_sw(const void* data, unsigned width, unsigned height, std::si
     gl::glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, sw_w_, sw_h_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+  if (gl::es) {
+    // ES has no BGRA upload: the bytes go in as they are (B, G, R, X) and the texture swaps red and
+    // blue when it is read.
+    if (fmt == GL_BGRA) {
+      fmt = GL_RGBA;
+      type = GL_UNSIGNED_BYTE;
+    }
+    const bool swap = fmt == GL_RGBA;
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, swap ? GL_BLUE : GL_RED);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, swap ? GL_RED : GL_BLUE);
   }
   gl::glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(row_pixels));
   gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -405,13 +424,15 @@ void Video::begin_present(int out_w, int out_h) {
   gl::glBlendEquation(GL_FUNC_ADD);
   gl::glDisable(GL_POLYGON_OFFSET_FILL);
   gl::glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-  gl::glDisable(GL_MULTISAMPLE);
-  gl::glDisable(GL_FRAMEBUFFER_SRGB);
+  if (!gl::es) {  // desktop OpenGL only
+    gl::glDisable(GL_MULTISAMPLE);
+    gl::glDisable(GL_FRAMEBUFFER_SRGB);
+  }
   gl::glDisable(GL_DITHER);
   gl::glDisable(GL_RASTERIZER_DISCARD);
   gl::glDepthMask(GL_TRUE);
   gl::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  gl::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+  if (gl::glPolygonMode) gl::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
   gl::glActiveTexture(GL_TEXTURE0);
   gl::glBindSampler(0, 0);
   gl::glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -566,7 +587,14 @@ bool Video::read_pixels(int w, int h, uint8_t* rgb) {
   }
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
   gl::glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  gl::glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+  // RGBA, the one format every OpenGL (and OpenGL ES) can read back, then packed to RGB.
+  std::vector<uint8_t> rgba(static_cast<std::size_t>(w) * h * 4);
+  gl::glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+  for (std::size_t i = 0, n = static_cast<std::size_t>(w) * h; i < n; ++i) {
+    rgb[i * 3] = rgba[i * 4];
+    rgb[i * 3 + 1] = rgba[i * 4 + 1];
+    rgb[i * 3 + 2] = rgba[i * 4 + 2];
+  }
   return gl::glGetError() == GL_NO_ERROR;
 }
 

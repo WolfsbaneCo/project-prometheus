@@ -65,7 +65,9 @@ void main() {
 GLuint build_program(std::string& error) {
   auto compile = [&](GLenum type, const char* src) {
     GLuint s = gl::glCreateShader(type);
-    gl::glShaderSource(s, 1, &src, nullptr);
+    const std::string text = gl::shader(src);
+    const char* t = text.c_str();
+    gl::glShaderSource(s, 1, &t, nullptr);
     gl::glCompileShader(s);
     GLint ok = 0;
     gl::glGetShaderiv(s, GL_COMPILE_STATUS, &ok);

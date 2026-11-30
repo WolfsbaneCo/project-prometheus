@@ -1,0 +1,106 @@
+package com.wolfsbane.prometheus;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.libsdl.app.SDLActivity;
+
+/**
+ * The app's one activity: SDL's, which runs the app's native code (libmain.so, with SDL built in),
+ * plus Android's file picker for adding games, saves and key files (android.cpp asks for it).
+ */
+public class PrometheusActivity extends SDLActivity {
+  private static final int PICK_REQUEST = 0x5050;
+  private static int pickCode;
+  private static String pickDest;
+
+  @Override
+  protected String[] getLibraries() {
+    return new String[] {"main"};  // SDL is built into the app's library
+  }
+
+  /** Opens the picker; the files picked are copied into {@code dest} and reported back. */
+  public static void pickFiles(final int code, final boolean multiple, final String dest) {
+    final Activity activity = (Activity) getContext();
+    if (activity == null) return;
+    activity.runOnUiThread(() -> {
+      pickCode = code;
+      pickDest = dest;
+      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+      intent.addCategory(Intent.CATEGORY_OPENABLE);
+      intent.setType("*/*");
+      intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+      try {
+        activity.startActivityForResult(intent, PICK_REQUEST);
+      } catch (Exception e) {
+        nativeFilesPicked(code, "");
+      }
+    });
+  }
+
+  @Override
+  protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+    if (requestCode != PICK_REQUEST) {
+      super.onActivityResult(requestCode, resultCode, data);
+      return;
+    }
+    final int code = pickCode;
+    final String dest = pickDest;
+    final List<Uri> uris = new ArrayList<>();
+    if (resultCode == RESULT_OK && data != null) {
+      ClipData clip = data.getClipData();
+      if (clip != null) {
+        for (int i = 0; i < clip.getItemCount(); i++) uris.add(clip.getItemAt(i).getUri());
+      } else if (data.getData() != null) {
+        uris.add(data.getData());
+      }
+    }
+    // Copying a game can take a moment: not on the screen's thread.
+    new Thread(() -> {
+      StringBuilder paths = new StringBuilder();
+      ContentResolver resolver = getContentResolver();
+      for (Uri uri : uris) {
+        String name = displayName(resolver, uri);
+        File out = new File(dest, name);
+        try (InputStream in = resolver.openInputStream(uri); OutputStream os = new FileOutputStream(out)) {
+          if (in == null) continue;
+          byte[] buffer = new byte[1 << 16];
+          int n;
+          while ((n = in.read(buffer)) > 0) os.write(buffer, 0, n);
+        } catch (Exception e) {
+          out.delete();
+          continue;
+        }
+        if (paths.length() > 0) paths.append('\n');
+        paths.append(out.getAbsolutePath());
+      }
+      nativeFilesPicked(code, paths.toString());
+    }).start();
+  }
+
+  /** The file's own name (a picked file comes as a content:// link), made safe as a file name. */
+  private static String displayName(ContentResolver resolver, Uri uri) {
+    String name = null;
+    try (Cursor c = resolver.query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+      if (c != null && c.moveToFirst()) name = c.getString(0);
+    } catch (Exception ignored) {
+    }
+    if (name == null || name.isEmpty()) name = uri.getLastPathSegment();
+    if (name == null || name.isEmpty()) name = "picked";
+    return name.replaceAll("[/\\\\:*?\"<>|]", "_");
+  }
+
+  private static native void nativeFilesPicked(int code, String paths);
+}

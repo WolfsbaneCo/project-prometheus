@@ -1,5 +1,7 @@
 #include "core.hpp"
 
+#include "gl.hpp"
+
 #include <SDL3/SDL_loadso.h>
 #include <SDL3/SDL_log.h>
 
@@ -350,7 +352,11 @@ bool Core::environment(unsigned cmd, void* data) {
     }
     case RETRO_ENVIRONMENT_SET_HW_RENDER: {
       auto* cb = static_cast<retro_hw_render_callback*>(data);
-      if (cb->context_type != RETRO_HW_CONTEXT_OPENGL_CORE && cb->context_type != RETRO_HW_CONTEXT_OPENGL) return false;
+      // The app's context: OpenGL 3.3 core on computers, OpenGL ES 3 on Android (gl.hpp).
+      const bool fits = gl::es ? cb->context_type == RETRO_HW_CONTEXT_OPENGLES3 ||
+                                     (cb->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION && cb->version_major == 3)
+                               : cb->context_type == RETRO_HW_CONTEXT_OPENGL_CORE || cb->context_type == RETRO_HW_CONTEXT_OPENGL;
+      if (!fits) return false;
       cb->get_current_framebuffer = framebuffer_cb;
       cb->get_proc_address = proc_address_cb;
       hw_ = *cb;
@@ -358,7 +364,7 @@ bool Core::environment(unsigned cmd, void* data) {
       return true;
     }
     case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
-      *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_OPENGL_CORE;
+      *static_cast<unsigned*>(data) = gl::es ? RETRO_HW_CONTEXT_OPENGLES3 : RETRO_HW_CONTEXT_OPENGL_CORE;
       return true;
     case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
       *static_cast<unsigned*>(data) = 0;  // the core then sends the plain SET_VARIABLES list

@@ -1,0 +1,61 @@
+name: Android app
+
+# The Android app (apps/prometheus64/android): the same app built for phones and tablets (64-bit
+# ARM), with the GBA and Game Boy cores, as an APK to install. Part of CI (ci.yml calls it); it can
+# also be run alone (Actions > Android app > Run workflow), which builds the APK only. Signed with
+# the project's key when the secrets for it are set (ANDROID_KEYSTORE as base64,
+# ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD), so each version installs over
+# the last; otherwise with a throwaway debug key.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Project Prometheus (Android app)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: SDL's source (its Java activity)
+        run: git clone --quiet --depth 1 --branch release-3.4.8 https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+      - name: Version
+        id: version
+        run: echo "version=$(sed -n 's/^project(prometheus64 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)" >> "$GITHUB_OUTPUT"
+      - name: Build
+        working-directory: apps/prometheus64/android
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          printf 'sdk.dir=%s\ncmake.dir=%s\n' "$ANDROID_HOME" "$(dirname "$(dirname "$(command -v cmake)")")" > local.properties
+          signing=()
+          if [ -n "$ANDROID_KEYSTORE" ]; then
+            echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            signing=(-Pp64.keystore="$RUNNER_TEMP/release.keystore" -Pp64.keystorePassword="$ANDROID_KEYSTORE_PASSWORD"
+                     -Pp64.keyAlias="$ANDROID_KEY_ALIAS" -Pp64.keyPassword="$ANDROID_KEY_PASSWORD")
+          fi
+          gradle --no-daemon --stacktrace assembleRelease -Pp64.sdlDir="$RUNNER_TEMP/SDL" \
+            -Pp64.version="${{ steps.version.outputs.version }}" -Pp64.ndkVersion="$(basename "$ANDROID_NDK_LATEST_HOME")" \
+            -Pp64.googleClientId="$GOOGLE_CLIENT_ID" -Pp64.googleClientSecret="$GOOGLE_CLIENT_SECRET" "${signing[@]}"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/ProjectPrometheus-${{ steps.version.outputs.version }}.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/ProjectPrometheus-${{ steps.version.outputs.version }}.apk
+          archive: false

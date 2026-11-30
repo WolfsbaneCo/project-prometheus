@@ -7,6 +7,9 @@
 #include <cstdlib>
 #include <ctime>
 
+#ifdef __ANDROID__
+#include "android.hpp"
+#endif
 #include "app.hpp"
 #include "app_shared.hpp"
 #include "google.hpp"
@@ -63,6 +66,9 @@ std::string local_time(const std::string& iso) {
 }
 
 std::string device_name() {
+#ifdef __ANDROID__
+  return android::device_name();
+#endif
   for (const char* var : {"COMPUTERNAME", "HOSTNAME"}) {
     if (const char* v = std::getenv(var); v && *v) return std::string(v).substr(0, 40);
   }

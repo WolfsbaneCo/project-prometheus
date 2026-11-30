@@ -1,0 +1,92 @@
+// The Android app: SDL's Java activity (from SDL's own source, the version the app is built with)
+// around the app's native code, built by CMake from the same sources as the computer app.
+//
+// Properties (-P...): p64.sdlDir (SDL's source, required), p64.version, p64.ndkVersion,
+// p64.googleClientId and p64.googleClientSecret (Drive backup), p64.caBundle (Mozilla's
+// certificates as PEM; the system's by default), and for a release signed with the project's own
+// key: p64.keystore, p64.keystorePassword, p64.keyAlias, p64.keyPassword.
+plugins {
+  id "com.android.application"
+}
+
+def prop = { String name, String fallback -> project.hasProperty(name) ? project.property(name).toString() : fallback }
+def sdlDir = prop("p64.sdlDir", "")
+if (sdlDir.isEmpty()) throw new GradleException("p64.sdlDir: SDL's source (release-3.4.8) is needed for its Java activity")
+def repo = file("../../../..").canonicalPath
+def appVersion = prop("p64.version", "0.0.0")
+def parts = appVersion.tokenize(".").collect { it.toInteger() }
+
+android {
+  namespace "com.wolfsbane.prometheus"
+  compileSdk 35
+  if (project.hasProperty("p64.ndkVersion")) ndkVersion project.property("p64.ndkVersion")
+
+  defaultConfig {
+    applicationId "com.wolfsbane.prometheus"
+    minSdk 26
+    targetSdk 35
+    versionName appVersion
+    versionCode parts[0] * 10000 + parts[1] * 100 + parts[2]
+    ndk { abiFilters "arm64-v8a" }
+    externalNativeBuild {
+      cmake {
+        arguments "-DBUILD_TESTING=OFF", "-DANDROID_STL=c++_static", "-DANDROID_PLATFORM=android-26",
+                  "-DFETCHCONTENT_SOURCE_DIR_SDL3=${sdlDir}",
+                  "-DP64_GOOGLE_CLIENT_ID=${prop('p64.googleClientId', '')}",
+                  "-DP64_GOOGLE_CLIENT_SECRET=${prop('p64.googleClientSecret', '')}"
+        targets "prometheus64", "gpsp_libretro", "gpsp_libretro_second", "gambatte_libretro", "gambatte_libretro_second"
+      }
+    }
+  }
+
+  signingConfigs {
+    project_key {
+      if (project.hasProperty("p64.keystore")) {
+        storeFile file(project.property("p64.keystore"))
+        storePassword prop("p64.keystorePassword", "")
+        keyAlias prop("p64.keyAlias", "")
+        keyPassword prop("p64.keyPassword", "")
+      }
+    }
+  }
+  buildTypes {
+    release {
+      minifyEnabled false
+      signingConfig project.hasProperty("p64.keystore") ? signingConfigs.project_key : signingConfigs.debug
+    }
+  }
+
+  externalNativeBuild {
+    cmake {
+      path "${repo}/CMakeLists.txt"
+      buildStagingDirectory "${buildDir}/cxx-staging"
+    }
+  }
+
+  sourceSets {
+    main {
+      java.srcDirs += "${sdlDir}/android-project/app/src/main/java"
+      assets.srcDirs += "${buildDir}/generated/p64assets"
+    }
+  }
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+  packaging {
+    jniLibs { useLegacyPackaging true }
+  }
+}
+
+// The files the app reads as files on a computer (fonts, icon, certificates), in the APK's assets;
+// the app copies them out when it starts (android.cpp).
+tasks.register("p64Assets", Copy) {
+  into "${buildDir}/generated/p64assets"
+  from("${repo}/apps/prometheus64/third_party/fonts") {
+    include "FiraSans-Regular.ttf", "FiraSans-SemiBold.ttf", "OFL.txt"
+    into "fonts"
+  }
+  from("${repo}/assets/branding/prometheus/png/prometheus-icon-512.png") { rename { "icon.png" } }
+  from(prop("p64.caBundle", "/etc/ssl/certs/ca-certificates.crt")) { rename { "cacert.pem" } }
+}
+preBuild.dependsOn "p64Assets"

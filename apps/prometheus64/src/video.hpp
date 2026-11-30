@@ -85,6 +85,7 @@ class Video {
   void prescale_for(int out_w, int out_h);
   // The last software frame as XRGB8888 when it is prescaled, and what was made of it.
   std::vector<uint32_t> raw_, work_, big_;
+  std::vector<uint32_t> es_frame_;  // OpenGL ES: a 16-bit frame widened to 8-bit colour
   unsigned raw_w_ = 0, raw_h_ = 0;
   Prescale raw_prescale_ = Prescale::None;
   bool raw_dirty_ = false;

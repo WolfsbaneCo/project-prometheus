@@ -14,6 +14,9 @@
 namespace p64::net {
 
 void init();  // once, before any other call
+// The certificates that HTTPS and secure WebSockets trust, as a PEM file. Android has no file of its
+// own that curl can read, so the app carries one (Mozilla's list); elsewhere the system's is used.
+void set_ca_file(const std::string& path);
 void shutdown();
 
 // For a URL's query: letters, digits, - and _ as they are, everything else %XX.
