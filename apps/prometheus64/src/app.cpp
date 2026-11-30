@@ -2454,7 +2454,11 @@ void App::draw_home() {
   };
   std::vector<HintChip> chips;
   if (!games_.empty()) chips.push_back({"Enter", "Play", kHintPlay});
+#ifdef __ANDROID__
+  chips.push_back({"O", "Add games", kHintFolder});  // Android: games are picked, not a folder
+#else
   chips.push_back({"O", games_.empty() ? "Choose games folder" : "Games folder", kHintFolder});
+#endif
   if (!games_.empty()) chips.push_back({"I", "Import a save", kHintImport});
   chips.push_back({"N", net_.active() ? "Online game" : "Play online", kHintOnline});
   chips.push_back({"B", "Back up", kHintBackup});
@@ -2490,8 +2494,13 @@ void App::draw_home() {
     ui_.text(W / 2, cy + 60 * s, "Press O (or Y on a controller) to choose the folder with your N64, GBA, Game Boy and PSP games.", 22 * s,
              kDim, false, Align::Center);
     ui_.text(W / 2, cy + 94 * s, "Zipped games (.zip, .7z, .rar) work too. You can also drop a game onto this window.", 22 * s, kDim, false, Align::Center);
-    const float bw = ui_.measure("Choose games folder", 22 * s, true) + 56 * s;
-    draw_button(W / 2 - bw / 2, cy + 150 * s, "Choose games folder", s, true, false, kHitAddGames);
+#ifdef __ANDROID__
+    const char* add = "Add games";
+#else
+    const char* add = "Choose games folder";
+#endif
+    const float bw = ui_.measure(add, 22 * s, true) + 56 * s;
+    draw_button(W / 2 - bw / 2, cy + 150 * s, add, s, true, false, kHitAddGames);
     return;
   }
 
@@ -3098,7 +3107,8 @@ void App::draw_toasts() {
   while (!toasts_.empty() && toasts_.front().until_ns < now) toasts_.pop_front();
   const float s = out_h_ / 1080.0f;
   // Above the library's footer, or at the top over the online screen (its buttons are at the bottom).
-  const bool top = overlay_ == Overlay::Online || overlay_ == Overlay::Backup;
+  // (and at the top over a game with touch controls, which take the bottom corners and middle).
+  const bool top = overlay_ == Overlay::Online || overlay_ == Overlay::Backup || touch_visible();
   float y = top ? 12 * s : out_h_ - (screen_ == Screen::Home ? 110 : 40) * s;
   for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
     const float left_ms = static_cast<float>(it->until_ns - now) / 1e6f;

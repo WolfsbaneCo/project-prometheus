@@ -221,6 +221,10 @@ void App::choose_key_file() {
 }
 
 void App::choose_key_save() {
+#ifdef __ANDROID__
+  toast("Saving a key file isn't in the Android app yet: save it from Project Prometheus on a computer", 6);
+  return;
+#endif
   static const SDL_DialogFileFilter filters[] = {{"Project Prometheus key file", "prometheuskey"}};
   auto* info = new std::pair<uint32_t, int>(user_event_, kKeySaveAs);
   const char* docs = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);

@@ -98,6 +98,9 @@ void Input::init() {
 }
 
 void Input::auto_seat_keyboard() {
+#ifdef __ANDROID__
+  return;  // a phone plays with its touch controls (or a controller), not a keyboard it may not have
+#endif
   if (seated_count() == 0) seat_device(0, {DeviceKind::Keyboard, 0, 0, kLayoutNames[0]});
 }
 
