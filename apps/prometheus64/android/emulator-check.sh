@@ -22,10 +22,14 @@ for _ in $(seq 1 90); do
   sleep 2
   adb shell pidof "$pkg" > /dev/null || break
 done
-echo "---- the app's log ----"
-adb logcat -d | grep -E "SDL|AndroidRuntime|FATAL|libc|DEBUG|prometheus|Prometheus|ActivityTaskManager" | tail -250 || true
+echo "---- the app's log (logcat) ----"
+adb logcat -d -s SDL SDL/APP Prometheus AndroidRuntime DEBUG libc | tail -300 || true
 echo "---- prometheus.log ----"
-adb shell run-as "$pkg" sh -c 'find . -name "prometheus*.log" -exec cat {} \;' || true
+adb exec-out run-as "$pkg" cat files/prometheus.log || true
+echo "---- prometheus-previous.log ----"
+adb exec-out run-as "$pkg" cat files/prometheus-previous.log || true
+echo "---- files ----"
+adb shell ls -la "$dir" || true
 adb pull "$dir/shot.png" shot.png
 test -s shot.png
 # The screenshot, small, in the log (CI's artifacts aren't always reachable from where it is looked at).
