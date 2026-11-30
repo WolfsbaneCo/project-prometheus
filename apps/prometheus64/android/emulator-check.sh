@@ -13,10 +13,13 @@ adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 1
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard || true
-adb shell mkdir -p "$dir/Games"
-adb push "$rom" "$dir/Games/test.gba"
+# Handed to the app as the app itself (a file adb puts in the app's folder belongs to adb, and the
+# app may not read it), in its private folder.
+priv=/data/user/0/$pkg/files
+adb shell run-as "$pkg" mkdir -p files
+adb exec-in run-as "$pkg" sh -c 'cat > files/test.gba' < "$rom"
 adb logcat -c
-adb shell am start -W -n "$pkg/.PrometheusActivity" --esa args "$dir/Games/test.gba,--screenshot,$dir/shot.png,--frames,300"
+adb shell am start -W -n "$pkg/.PrometheusActivity" --esa args "$priv/test.gba,--screenshot,$priv/shot.png,--frames,300"
 # The app closes itself once the screenshot is taken.
 for _ in $(seq 1 90); do
   sleep 2
@@ -29,8 +32,8 @@ adb exec-out run-as "$pkg" cat files/prometheus.log || true
 echo "---- prometheus-previous.log ----"
 adb exec-out run-as "$pkg" cat files/prometheus-previous.log || true
 echo "---- files ----"
-adb shell ls -la "$dir" || true
-adb pull "$dir/shot.png" shot.png
+adb shell run-as "$pkg" ls -la files || true
+adb exec-out run-as "$pkg" cat files/shot.png > shot.png
 test -s shot.png
 # The screenshot, small, in the log (CI's artifacts aren't always reachable from where it is looked at).
 convert shot.png -resize 400x shot-small.png

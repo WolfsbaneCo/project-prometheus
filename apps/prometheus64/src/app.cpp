@@ -425,7 +425,7 @@ bool App::init(std::string& error) {
     std::string why;
     auto found = read_games(opt_.rom, &why);
     if (found.empty()) {
-      error = why.empty() ? "No N64 game found in " + utf8(opt_.rom) : "Could not read " + utf8(opt_.rom) + ": " + why;
+      error = why.empty() ? "No game found in " + utf8(opt_.rom) : "Could not read " + utf8(opt_.rom) + ": " + why;
       return false;
     }
     if (opt_.link_host || !opt_.link_join.empty()) {
