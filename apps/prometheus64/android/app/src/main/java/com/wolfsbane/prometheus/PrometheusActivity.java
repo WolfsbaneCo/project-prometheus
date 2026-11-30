@@ -27,6 +27,18 @@ public class PrometheusActivity extends SDLActivity {
   private static String pickDest;
 
   @Override
+  protected void onCreate(android.os.Bundle savedInstanceState) {
+    // Android sometimes closes the activity and opens it again (right after an install, when the
+    // app's resources are rearranged: a change no app can opt out of). SDL then carries on in the new
+    // one instead of closing the app (SDL's hint, read from the environment).
+    try {
+      android.system.Os.setenv("SDL_ANDROID_ALLOW_RECREATE_ACTIVITY", "1", true);
+    } catch (Exception ignored) {
+    }
+    super.onCreate(savedInstanceState);
+  }
+
+  @Override
   protected String[] getLibraries() {
     return new String[] {"main"};  // SDL is built into the app's library
   }

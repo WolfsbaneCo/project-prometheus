@@ -8,6 +8,7 @@ rom="$2"
 pkg=com.wolfsbane.prometheus
 dir=/sdcard/Android/data/$pkg/files
 adb install -r "$apk"
+sleep 5  # Android rearranges a newly installed app's resources a moment later
 # Awake, unlocked and sideways, as a phone is when a game is played.
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 1
