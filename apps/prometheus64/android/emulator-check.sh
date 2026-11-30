@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# CI's check of the Android app in an emulator (android.yml): installs the APK, starts a GBA test
+# program in it, takes a screenshot of it running and shows what the app logged. Arguments: the APK
+# and a .gba test program (public-domain homebrew, never a game).
+set -euo pipefail
+apk="$1"
+rom="$2"
+pkg=com.wolfsbane.prometheus
+dir=/sdcard/Android/data/$pkg/files
+adb install -r "$apk"
+adb shell mkdir -p "$dir/Games"
+adb push "$rom" "$dir/Games/test.gba"
+adb logcat -c
+adb shell am start -W -n "$pkg/.PrometheusActivity" --esa args "$dir/Games/test.gba,--screenshot,$dir/shot.png,--frames,300"
+# The app closes itself once the screenshot is taken.
+for _ in $(seq 1 90); do
+  sleep 2
+  adb shell pidof "$pkg" > /dev/null || break
+done
+echo "---- the app's log ----"
+adb logcat -d | grep -E "SDL|AndroidRuntime|FATAL|libc|DEBUG|prometheus|Prometheus" | tail -200 || true
+adb pull "$dir/shot.png" shot.png
+test -s shot.png
+# The screenshot, small, in the log (CI's artifacts aren't always reachable from where it is looked at).
+convert shot.png -resize 400x shot-small.png
+echo "---- screenshot (PNG, base64) ----"
+base64 -w 0 shot-small.png
+echo
+echo "---- end of screenshot ----"

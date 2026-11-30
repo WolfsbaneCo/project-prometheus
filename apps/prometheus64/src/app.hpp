@@ -233,6 +233,12 @@ class App {
 
   void load_game_save();
   void sync_game_save(bool force);
+  // Resume points (resume.hpp): where a GBA or Game Boy game was stopped, to carry on from there on
+  // this device or another one.
+  bool resume_allowed() const;
+  void save_resume_point();
+  bool stop_game_quietly_ = false;  // restarting a game for a newer resume point: keep that one
+  void apply_resume_point();
   void save_state();
   void load_state();
   std::filesystem::path state_path(int slot) const;

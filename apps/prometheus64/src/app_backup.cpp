@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <ctime>
 
+#include "resume.hpp"
 #ifdef __ANDROID__
 #include "android.hpp"
 #endif
@@ -122,7 +123,36 @@ void App::process_backup() {
       return false;
     }
   };
-  for (auto& dl : backup_.take_downloads()) {
+  auto downloads = backup_.take_downloads();
+  // Resume points first (where a game was stopped on another device): into the library, beside the
+  // game's saves. A game still on its first screens starts again from there.
+  bool restart = false;
+  for (const auto& dl : downloads) {
+    if (!dl.resume) continue;
+    const System sys = dl.console == "GB" ? System::GB : System::GBA;
+    std::error_code ec;
+    const fs::path to = resume::dir(library_for(sys), dl.game), from = resume::dir(dl.library, dl.game);
+    fs::remove_all(to, ec);
+    fs::create_directories(to.parent_path(), ec);
+    fs::rename(from, to, ec);
+    if (ec) {
+      fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+      fs::remove_all(from, ec);
+    }
+    SDL_Log("resume: where %s was stopped on %s came from Google Drive", dl.game.c_str(), dl.device.c_str());
+    if (game_ && game_->internal_name == dl.game && game_->system == sys && !session_saved_ &&
+        SDL_GetTicksNS() - game_started_ns_ < kSwapWindowNs && resume_allowed()) {
+      restart = true;
+    }
+  }
+  if (restart) {
+    const Game game = *game_;
+    stop_game_quietly_ = true;  // no resume point of its first screens: the one that came is newer
+    start_game(game);
+    stop_game_quietly_ = false;
+  }
+  for (auto& dl : downloads) {
+    if (dl.resume) continue;
     const std::string from = dl.device.empty() ? std::string() : " from " + dl.device;
     if (game_ && game_->internal_name == dl.game && system_name(game_->system) == dl.console) {
       // The game is running. Still booting, with nothing saved since it started: start it again

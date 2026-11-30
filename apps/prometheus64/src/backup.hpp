@@ -6,12 +6,15 @@
 //   Memories/N64/<GAME>/history/<time>__<id>/...   each in-game save, as the library keeps it
 //   Memories/N64/<GAME>/current.json               which save is the newest, from which device
 //   Memories/N64/<GAME>/states/<device>/...        that device's save states (backup only)
+//   Memories/GBA/<GAME>/resume/...                 where the game was last stopped, on any device
+//                                                  (GBA and Game Boy games; resume.hpp)
 //
 // Saves are identified by their content (the library's ids), so devices agree on what is the same
 // save. Each device remembers the last save it agreed with Drive on, per game. When only this
 // device moved on, it uploads; when only another one did, it fetches that save so the player can
 // carry on where they left off; when both did, the player chooses, and both stay in history.
-// Cross-device resume uses in-game saves only: save states never move to another device.
+// Cross-device resume: in-game saves, and for GBA and Game Boy games the newest resume point (the
+// moment the game was stopped, resume.hpp). The save state slots never move to another device.
 //
 // The work happens on a worker thread; the library itself is only ever written by the app's main
 // thread (apply_download), never by the worker.
@@ -47,6 +50,9 @@ class Backup {
     std::filesystem::path library;
     std::string key;
     std::string console = "N64";
+    // A resume point from another device (resume.hpp), unpacked under `library` as
+    // <library>/<game>/resume, rather than a save.
+    bool resume = false;
   };
   struct Found {
     std::string game;
@@ -71,6 +77,10 @@ class Backup {
   void choose(const std::string& game, bool keep_here);  // answer a conflict
   void applied(const std::string& game, const std::string& id);  // a Download is now the current save
   std::vector<Download> take_downloads();
+
+  // This device's id and name, as Drive's records name it.
+  std::string device_id() const;
+  std::string device_name() const;
 
   State state() const;
   bool connected() const;

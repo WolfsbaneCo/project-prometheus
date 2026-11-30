@@ -13,6 +13,7 @@
 #include <tuple>
 
 #include "archive.hpp"
+#include "resume.hpp"
 #ifdef __ANDROID__
 #include "android.hpp"
 #endif
@@ -741,6 +742,7 @@ bool App::start_game(const Game& game) {
     }
   } else {
     load_game_save();
+    apply_resume_point();  // where it was last stopped, here or on another device
   }
   screen_ = Screen::Playing;
   overlay_ = Overlay::None;
@@ -750,7 +752,9 @@ bool App::start_game(const Game& game) {
   slow_spans_ = 0;
   slow_told_ = false;
   settings_.set("last_game", utf8(game.path));
-  if (!online_game_) toast(game.title + "  -  Esc, right-click or Back on a controller opens the menu", 5);
+  if (!online_game_) {
+    toast(game.title + (touch_available_ ? "  -  Back or Menu opens the menu" : "  -  Esc, right-click or Back on a controller opens the menu"), 5);
+  }
   if (input_.keyboard_shared()) toast("Two players share the keyboard: gamepads work better", 5);
   return true;
 }
@@ -769,6 +773,7 @@ void App::stop_game() {
   }
   link_.attach(nullptr);
   sync_game_save(true);
+  if (!stop_game_quietly_) save_resume_point();  // where it was stopped, to carry on from here or elsewhere
   guest_session_ = false;
   online_game_ = false;
   guest_save_.clear();
@@ -987,6 +992,60 @@ void App::sync_game_save(bool force) {
   } catch (const std::exception& e) {
     toast(std::string("Could not save progress: ") + e.what(), 6);
   }
+}
+
+bool App::resume_allowed() const {
+  // Only a game played on its own here: not an online guest's (the host's save), not one linked to
+  // another game (the other side wouldn't be where it was), not during an event.
+  return game_ && handheld::is_handheld(game_->system) && !guest_session_ && !online_game_ && !link_.active() && !game2_ &&
+         event_key_.empty();
+}
+
+void App::save_resume_point() {
+  if (!resume_allowed()) return;
+  const auto state = core_.save_state();
+  if (state.empty()) return;
+  resume::Point p;
+  p.core = core_.info().library_name ? core_.info().library_name : "";
+  p.version = core_.info().library_version ? core_.info().library_version : "";
+  p.saved = resume::iso_now();
+  p.device = backup_.device_name();
+  p.device_id = backup_.device_id();
+  const fs::path library = library_for(game_->system);
+  p.save_id = resume::current_save_id(library, game_->internal_name);
+  const auto save = handheld::snapshot(core_, game_->system);
+  if (!resume::write(resume::dir(library, game_->internal_name), p, state, save)) {
+    SDL_Log("resume: could not keep where %s was stopped", game_->internal_name.c_str());
+  }
+}
+
+void App::apply_resume_point() {
+  if (!resume_allowed()) return;
+  const fs::path library = library_for(game_->system);
+  const fs::path folder = resume::dir(library, game_->internal_name);
+  resume::Point p;
+  if (!resume::read(folder, p)) return;
+  // Only on top of the save it was made on (no progress made since, here or elsewhere), and with the
+  // emulator version that made it.
+  const std::string version = core_.info().library_version ? core_.info().library_version : "";
+  const std::string core = core_.info().library_name ? core_.info().library_name : "";
+  if (p.core != core || p.version != version) {
+    SDL_Log("resume: made by %s %s, not this core (%s %s)", p.core.c_str(), p.version.c_str(), core.c_str(), version.c_str());
+    return;
+  }
+  if (p.save_id != resume::current_save_id(library, game_->internal_name)) {
+    SDL_Log("resume: the game's save has changed since %s: starting from the save", p.saved.c_str());
+    return;
+  }
+  std::vector<uint8_t> state, save;
+  if (!resume::load(folder, state, save) || !core_.load_state(state)) return;
+  if (const auto snap = handheld::snapshot(core_, game_->system); !snap.empty() && save.size() == snap.size()) {
+    handheld::restore(game_->system, handheld::to_save(game_->system, save, core_), core_);
+    last_saved_ram_ = handheld::snapshot(core_, game_->system);  // the same save as the library's
+  }
+  const bool here = p.device_id == backup_.device_id();
+  SDL_Log("resume: carried on from %s on %s", p.saved.c_str(), here ? "this device" : p.device.c_str());
+  toast(here ? "Carried on from where you stopped" : "Carried on from where you stopped on " + (p.device.empty() ? std::string("another device") : p.device), 6);
 }
 
 fs::path App::state_path(int slot) const {
@@ -1605,7 +1664,14 @@ void App::handle(const SDL_Event& e) {
   if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
     // A phone can close an app in the background at any moment: the game's save goes to the library
     // now, and the settings with it.
-    if (game_) sync_game_save(true);
+    if (game_) {
+      sync_game_save(true);
+      save_resume_point();
+      // Up to Drive now, while Android still lets the app run.
+      if (backup_.connected() && backup_.state() == Backup::State::Idle && handheld::is_handheld(game_->system)) {
+        backup_.check(std::string(system_name(game_->system)) + "/" + game_->internal_name);
+      }
+    }
     settings_.save();
     return;
   }

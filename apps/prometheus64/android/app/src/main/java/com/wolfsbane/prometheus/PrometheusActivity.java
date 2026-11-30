@@ -31,6 +31,13 @@ public class PrometheusActivity extends SDLActivity {
     return new String[] {"main"};  // SDL is built into the app's library
   }
 
+  /** The app's command line: none normally; tests pass one (the intent's string array "args"). */
+  @Override
+  protected String[] getArguments() {
+    String[] args = getIntent() != null ? getIntent().getStringArrayExtra("args") : null;
+    return args != null ? args : new String[0];
+  }
+
   /** Opens the picker; the files picked are copied into {@code dest} and reported back. */
   public static void pickFiles(final int code, final boolean multiple, final String dest) {
     final Activity activity = (Activity) getContext();

@@ -39,6 +39,7 @@ set(P64_APP_SOURCES
   src/app_backup.cpp
   src/app_online.cpp
   src/backup.cpp
+  src/resume.cpp
   src/google.cpp
   src/json.cpp
   src/net.cpp
