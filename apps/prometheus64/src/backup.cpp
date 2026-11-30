@@ -1,5 +1,7 @@
 #include "backup.hpp"
 
+#include "resume.hpp"
+
 #include <SDL3/SDL_misc.h>
 
 #include <algorithm>
@@ -563,6 +565,50 @@ void Backup::run_sync(bool include_states, std::string only) {
       for (std::size_t i = 0; i < by_name.size() && extra > 0; ++i, --extra) d.remove(by_name[i].second);
     }
 
+    // The resume point (GBA and Game Boy): the newest one, wherever it was made. This device's goes
+    // up when it is newer than Drive's; another device's newer one comes down.
+    if (console != "N64") {
+      const fs::path here = resume::dir(clib, game);
+      resume::Point lp, rp;
+      const bool have_local = resume::read(here, lp);
+      const Drive::File* folder_file = find(children, "resume");
+      std::vector<Drive::File> rfiles;
+      bool have_remote = false;
+      if (folder_file) {
+        if (!d.list(folder_file->id, rfiles)) return false;
+        if (const auto* j = find(rfiles, "resume.json")) {
+          std::string text;
+          if (!d.download(j->id, text)) return false;
+          have_remote = resume::from_json(text, rp) && find(rfiles, "state.bin");
+        }
+      }
+      if (have_local && lp.device_id == device_id_ && (!have_remote || lp.saved > rp.saved)) {
+        progress("Backing up where you stopped in " + game + "...");
+        std::string rfolder = folder_file ? folder_file->id : std::string();
+        if (rfolder.empty() && !d.create_folder(folder, "resume", rfolder)) return false;
+        // The description last: it is what another device reads first.
+        for (const char* name : {"state.bin", "save.bin", "resume.json"}) {
+          const std::string data = read_file(here / name);
+          const auto* f = find(rfiles, name);
+          std::string id;
+          if (!(f ? d.update(f->id, data) : d.upload(rfolder, name, data, id))) return false;
+        }
+      } else if (have_remote && rp.device_id != device_id_ && (!have_local || rp.saved > lp.saved)) {
+        progress("Getting where you stopped in " + game + " on " + (rp.device.empty() ? "another device" : rp.device) + "...");
+        const fs::path inbox = incoming_ / console;
+        const fs::path dir = resume::dir(inbox, game);
+        std::string state, save;
+        if (!d.download(find(rfiles, "state.bin")->id, state)) return false;
+        if (const auto* sv = find(rfiles, "save.bin"); sv && !d.download(sv->id, save)) return false;
+        if (!resume::write(dir, rp, std::vector<uint8_t>(state.begin(), state.end()), std::vector<uint8_t>(save.begin(), save.end()))) {
+          return false;
+        }
+        Download dl{game, std::string(), rp.device, inbox, key, console};
+        dl.resume = true;
+        downloads.push_back(std::move(dl));
+      }
+    }
+
     // Save states: this device's own, as a backup (they never move to another device).
     if (include_states && !lg.states.empty()) {
       std::string states = find(children, "states") ? find(children, "states")->id : std::string();
@@ -637,6 +683,16 @@ void Backup::applied(const std::string& game, const std::string& id) {
 std::vector<Backup::Download> Backup::take_downloads() {
   std::lock_guard<std::mutex> lock(mutex_);
   return std::exchange(downloads_, {});
+}
+
+std::string Backup::device_id() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return device_id_;
+}
+
+std::string Backup::device_name() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return device_name_;
 }
 
 Backup::State Backup::state() const {

@@ -11,6 +11,9 @@
 #include <fstream>
 #include <iterator>
 
+#ifdef __ANDROID__
+#include "android.hpp"
+#endif
 #include "app.hpp"
 #include "app_shared.hpp"
 #include "json.hpp"
@@ -208,12 +211,20 @@ bool App::save_key_file(fs::path file) {
 }
 
 void App::choose_key_file() {
+#ifdef __ANDROID__
+  android::pick_files(user_event_, kKeyChosen, false, pref_dir_ / "picked");
+  return;
+#endif
   static const SDL_DialogFileFilter filters[] = {{"Project Prometheus key file", "prometheuskey"}};
   auto* info = new std::pair<uint32_t, int>(user_event_, kKeyChosen);
   SDL_ShowOpenFileDialog(dialog_done, info, window_, filters, 1, nullptr, false);
 }
 
 void App::choose_key_save() {
+#ifdef __ANDROID__
+  toast("Saving a key file isn't in the Android app yet: save it from Project Prometheus on a computer", 6);
+  return;
+#endif
   static const SDL_DialogFileFilter filters[] = {{"Project Prometheus key file", "prometheuskey"}};
   auto* info = new std::pair<uint32_t, int>(user_event_, kKeySaveAs);
   const char* docs = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);

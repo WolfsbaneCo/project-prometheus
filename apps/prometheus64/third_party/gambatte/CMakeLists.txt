@@ -120,25 +120,37 @@ foreach(f ${S})
     list(APPEND SOURCES "${G}/src/${f}")
   endif()
 endforeach()
-add_library(gambatte_libretro SHARED ${SOURCES}
-  "${P}/libretro/libretro.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/net_serial.cpp"
-  ${G}/libretro/gambatte_log.c ${G}/libretro/blipper.c ${G}/libretro/cc_resampler.c
-  ${C}/compat/compat_posix_string.c ${C}/compat/compat_snprintf.c ${C}/compat/compat_strcasestr.c
-  ${C}/compat/compat_strl.c ${C}/compat/fopen_utf8.c ${C}/encodings/encoding_utf.c ${C}/file/file_path.c
-  ${C}/file/file_path_io.c ${C}/streams/file_stream.c ${C}/streams/file_stream_transforms.c
-  ${C}/string/stdstring.c ${C}/time/rtime.c ${C}/vfs/vfs_implementation.c)
-set_target_properties(gambatte_libretro PROPERTIES PREFIX "")
-# The patched copies first, so their includes ("serial_io.h") find each other; this folder's
-# net_serial.h before Gambatte's own, and the app's libretro.h (it has the netpacket interface).
-target_include_directories(gambatte_libretro PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../libretro" "${P}/src" ${G}/src ${G}/include
-  ${p64_gambatte_SOURCE_DIR}/common ${p64_gambatte_SOURCE_DIR}/common/resample ${G}/libretro ${C}/include)
-target_compile_definitions(gambatte_libretro PRIVATE __LIBRETRO__ HAVE_STDINT_H HAVE_INTTYPES_H
-  CC_RESAMPLER_NO_HIGHPASS HAVE_NETWORK VIDEO_RGB565 NDEBUG "GIT_VERSION=\" ${P64_GAMBATTE_COMMIT}\"")
-if(WIN32)
-  target_link_options(gambatte_libretro PRIVATE -static-libgcc -static-libstdc++ -static -s)
+function(p64_gambatte_target name)
+  add_library(${name} SHARED ${SOURCES}
+    "${P}/libretro/libretro.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/net_serial.cpp"
+    ${G}/libretro/gambatte_log.c ${G}/libretro/blipper.c ${G}/libretro/cc_resampler.c
+    ${C}/compat/compat_posix_string.c ${C}/compat/compat_snprintf.c ${C}/compat/compat_strcasestr.c
+    ${C}/compat/compat_strl.c ${C}/compat/fopen_utf8.c ${C}/encodings/encoding_utf.c ${C}/file/file_path.c
+    ${C}/file/file_path_io.c ${C}/streams/file_stream.c ${C}/streams/file_stream_transforms.c
+    ${C}/string/stdstring.c ${C}/time/rtime.c ${C}/vfs/vfs_implementation.c)
+  # Android packs only libraries named lib*.so into the app, and loads them by name.
+  if(ANDROID)
+    set_target_properties(${name} PROPERTIES PREFIX "lib")
+  else()
+    set_target_properties(${name} PROPERTIES PREFIX "")
+  endif()
+  # The patched copies first, so their includes ("serial_io.h") find each other; this folder's
+  # net_serial.h before Gambatte's own, and the app's libretro.h (it has the netpacket interface).
+  target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../libretro" "${P}/src" ${G}/src ${G}/include
+    ${p64_gambatte_SOURCE_DIR}/common ${p64_gambatte_SOURCE_DIR}/common/resample ${G}/libretro ${C}/include)
+  target_compile_definitions(${name} PRIVATE __LIBRETRO__ HAVE_STDINT_H HAVE_INTTYPES_H
+    CC_RESAMPLER_NO_HIGHPASS HAVE_NETWORK VIDEO_RGB565 NDEBUG "GIT_VERSION=\" ${P64_GAMBATTE_COMMIT}\"")
+  if(WIN32)
+    target_link_options(${name} PRIVATE -static-libgcc -static-libstdc++ -static -s)
+  endif()
+  target_compile_options(${name} PRIVATE -O2 -w)
+  target_link_options(${name} PRIVATE "-Wl,--version-script=${G}/libretro/link.T")
+endfunction()
+p64_gambatte_target(gambatte_libretro)
+# Android: a second copy for the second game of a local link (see the GBA core's CMakeLists.txt).
+if(ANDROID)
+  p64_gambatte_target(gambatte_libretro_second)
 endif()
-target_compile_options(gambatte_libretro PRIVATE -O2 -w)
-target_link_options(gambatte_libretro PRIVATE "-Wl,--version-script=${G}/libretro/link.T")
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/GB-CORE-SOURCE.txt"
 "Game Boy and Game Boy Color emulator core: Gambatte (libretro), GNU General Public License version 2.

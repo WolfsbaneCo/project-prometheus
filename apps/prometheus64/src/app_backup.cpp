@@ -7,6 +7,10 @@
 #include <cstdlib>
 #include <ctime>
 
+#include "resume.hpp"
+#ifdef __ANDROID__
+#include "android.hpp"
+#endif
 #include "app.hpp"
 #include "app_shared.hpp"
 #include "google.hpp"
@@ -63,6 +67,9 @@ std::string local_time(const std::string& iso) {
 }
 
 std::string device_name() {
+#ifdef __ANDROID__
+  return android::device_name();
+#endif
   for (const char* var : {"COMPUTERNAME", "HOSTNAME"}) {
     if (const char* v = std::getenv(var); v && *v) return std::string(v).substr(0, 40);
   }
@@ -116,29 +123,60 @@ void App::process_backup() {
       return false;
     }
   };
-  for (auto& dl : backup_.take_downloads()) {
+  auto downloads = backup_.take_downloads();
+  // A running game still on its first screens, with nothing saved since it started, is started
+  // again once with whatever newer came (no progress lost); otherwise a newer save waits until the
+  // game is closed (never swapped under a game that has loaded its own).
+  const auto booting_untouched = [&] {
+    uint8_t* ram = core_.save_ram();
+    const bool untouched =
+        !session_saved_ && ram &&
+        (handheld::is_handheld(game_->system)
+             ? last_saved_ram_ == handheld::snapshot(core_, game_->system)
+             : last_saved_ram_.size() == core_.save_ram_size() && std::equal(last_saved_ram_.begin(), last_saved_ram_.end(), ram));
+    return untouched && now - game_started_ns_ < kSwapWindowNs && !online_game_ && !guest_session_ && !link_.active() &&
+           event_key_.empty();
+  };
+  bool restart = false;
+  std::string restart_note;
+  // Saves first: a resume point that comes with one is only used on top of it.
+  for (auto& dl : downloads) {
+    if (dl.resume) continue;
     const std::string from = dl.device.empty() ? std::string() : " from " + dl.device;
     if (game_ && game_->internal_name == dl.game && system_name(game_->system) == dl.console) {
-      // The game is running. Still booting, with nothing saved since it started: start it again
-      // with the newer save (a moment on its first screens, no progress lost). Otherwise never
-      // swap a save under a game that has loaded its own: it comes down when the game closes.
-      uint8_t* ram = core_.save_ram();
-      const bool untouched =
-          !session_saved_ && ram &&
-          (handheld::is_handheld(game_->system)
-               ? last_saved_ram_ == handheld::snapshot(core_, game_->system)
-               : last_saved_ram_.size() == core_.save_ram_size() && std::equal(last_saved_ram_.begin(), last_saved_ram_.end(), ram));
-      const bool booting = now - game_started_ns_ < kSwapWindowNs;
-      if (booting && untouched && !online_game_ && !guest_session_ && !link_.active() && event_key_.empty() && store(dl)) {
-        const Game game = *game_;
-        start_game(game);
-        toast("Loaded your latest " + game.title + " progress" + from + " (Google Drive)", 6);
+      if (booting_untouched() && store(dl)) {
+        restart = true;
+        restart_note = "Loaded your latest " + game_->title + " progress" + from + " (Google Drive)";
       } else {
         toast("Newer " + game_title(dl.game) + " progress" + from + " is on Google Drive. It comes down when you quit the game", 6);
       }
       continue;
     }
     if (store(dl)) toast("Picked up your latest " + game_title(dl.game) + " progress" + from, 6);
+  }
+  // Then resume points (where a game was stopped on another device), beside the game's saves.
+  for (const auto& dl : downloads) {
+    if (!dl.resume) continue;
+    const System sys = dl.console == "GB" ? System::GB : System::GBA;
+    std::error_code ec;
+    const fs::path to = resume::dir(library_for(sys), dl.game), from = resume::dir(dl.library, dl.game);
+    fs::remove_all(to, ec);
+    fs::create_directories(to.parent_path(), ec);
+    fs::rename(from, to, ec);
+    if (ec) {
+      fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+      fs::remove_all(from, ec);
+    }
+    SDL_Log("resume: where %s was stopped on %s came from Google Drive", dl.game.c_str(), dl.device.c_str());
+    if (game_ && game_->internal_name == dl.game && game_->system == sys && resume_allowed() && booting_untouched()) restart = true;
+  }
+  if (restart && game_) {
+    const Game game = *game_;
+    // No resume point of its first screens: what came is newer.
+    stop_game_quietly_ = true;
+    start_game(game);
+    stop_game_quietly_ = false;
+    if (!restart_note.empty()) toast(restart_note, 6);
   }
   // A game that just started (or stopped) is checked first, on its own: it's quick.
   if (!drive_check_key_.empty() && backup_.connected() && backup_.state() == Backup::State::Idle &&

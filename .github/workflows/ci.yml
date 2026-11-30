@@ -8,6 +8,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Leave empty for everything; android: the Android app only (quicker, while working on it)"
+        required: false
+        default: ""
 
 # A second run of the same branch or tag replaces one still going.
 concurrency:
@@ -20,6 +25,7 @@ permissions:
 jobs:
   # Brief 8.4: round-trip tests for every converter run in CI before any converter touches real saves.
   save-converters:
+    if: inputs.only != 'android'
     name: Save converters (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -37,6 +43,7 @@ jobs:
 
   # Brief 8.4 and 12: game files, saves and save states must never be committed.
   no-game-or-save-files:
+    if: inputs.only != 'android'
     name: No game or save files committed
     runs-on: ubuntu-latest
     steps:
@@ -47,6 +54,7 @@ jobs:
   # The emulator cores (N64, GBA and Game Boy), cross-compiled at the commits pinned in their scripts.
   # Cached on those commits.
   core-windows:
+    if: inputs.only != 'android'
     name: Emulator cores (Windows)
     runs-on: ubuntu-latest
     steps:
@@ -80,6 +88,7 @@ jobs:
   # own FFmpeg. A long build (most of an hour), so it has its own cache: it runs again only when
   # its script changes.
   psp-core-windows:
+    if: inputs.only != 'android'
     name: PSP emulator core (Windows)
     runs-on: ubuntu-latest
     steps:
@@ -101,6 +110,7 @@ jobs:
           path: psp-core/
 
   app-linux:
+    if: inputs.only != 'android'
     name: Project Prometheus (Linux build)
     runs-on: ubuntu-latest
     steps:
@@ -133,6 +143,7 @@ jobs:
 
   # The online play relay (relay/), run locally by wrangler and checked from outside.
   relay:
+    if: inputs.only != 'android'
     name: Online relay
     runs-on: ubuntu-latest
     defaults:
@@ -164,6 +175,7 @@ jobs:
 
   # The download for players: one installer that holds the app, the core, fonts and licences.
   app-windows:
+    if: inputs.only != 'android'
     name: Project Prometheus (Windows installer)
     runs-on: windows-latest
     needs: [core-windows, psp-core-windows]
@@ -351,23 +363,28 @@ jobs:
           path: dist/ProjectPrometheus-Setup-${{ steps.version.outputs.version }}.exe
           archive: false
 
-  # Publishes the installer as a GitHub release: push a tag like v0.1.0, or run this workflow by
+  # The Android app: its own workflow file (android.yml), which can also be run alone.
+  app-android:
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+
+  # Publishes the installer and the Android app as a GitHub release: push a tag like v0.1.0, or run this workflow by
   # hand on main (Actions > CI > Run workflow), which tags main with the version in CMakeLists.txt.
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    needs: [app-windows, save-converters, no-game-or-save-files]
+    needs: [app-windows, app-android, save-converters, no-game-or-save-files]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: ProjectPrometheus-Setup-*
+          pattern: ProjectPrometheus-*
           path: dist
           merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.app-windows.outputs.version }}
-        run: gh release create "$TAG" $(find dist -type f -name '*.exe') --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Project Prometheus ${TAG#v}" --generate-notes
+        run: gh release create "$TAG" $(find dist -type f \( -name '*.exe' -o -name '*.apk' \)) --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Project Prometheus ${TAG#v}" --generate-notes

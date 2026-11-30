@@ -91,11 +91,11 @@ TEST_CASE("short Project64 files round-trip through every format") {
 
 TEST_CASE("golden: SRAM is word-swapped in Project64, mupen64plus and RetroArch files") {
   Bytes sram(kSramSize, 0xFF);
-  std::memcpy(sram.data(), "EVERCART", 8);
+  std::memcpy(sram.data(), "PROMETHS", 8);
   SaveSet s{{{Memory::Sram, sram}}};
 
   const auto pj = encode(Format::Project64, s);
-  CHECK(std::memcmp(pj.at(".sra").data(), "REVETRAC", 8) == 0);
+  CHECK(std::memcmp(pj.at(".sra").data(), "MORPSHTE", 8) == 0);
   CHECK(pj.at(".sra").size() == kSramSize);
 
   const auto m64p = encode(Format::Mupen64Plus, s);
@@ -103,15 +103,15 @@ TEST_CASE("golden: SRAM is word-swapped in Project64, mupen64plus and RetroArch 
 
   const auto srm = encode(Format::RetroArchMupen64PlusNext, s).at(".srm");
   CHECK(srm.size() == 0x48800);
-  CHECK(std::memcmp(srm.data() + 0x20800, "REVETRAC", 8) == 0);
+  CHECK(std::memcmp(srm.data() + 0x20800, "MORPSHTE", 8) == 0);
 
   const auto canon = encode(Format::Canonical, s);
-  CHECK(std::memcmp(canon.at("sram.bin").data(), "EVERCART", 8) == 0);
+  CHECK(std::memcmp(canon.at("sram.bin").data(), "PROMETHS", 8) == 0);
 }
 
 TEST_CASE("golden: EEPROM and Controller Pak bytes are never swapped") {
   Bytes eep(kEepromSize, 0xFF);
-  std::memcpy(eep.data(), "EVERCART", 8);
+  std::memcpy(eep.data(), "PROMETHS", 8);
   Bytes pak2(kControllerPakSize, 0);
   std::memcpy(pak2.data(), "PAK2", 4);
   SaveSet s{{{Memory::Eeprom, eep}, {Memory::ControllerPak2, pak2}}};
@@ -125,15 +125,15 @@ TEST_CASE("golden: EEPROM and Controller Pak bytes are never swapped") {
   CHECK(std::memcmp(mpk.data() + kControllerPakSize, "PAK2", 4) == 0);
 
   const auto srm = encode(Format::RetroArchMupen64PlusNext, s).at(".srm");
-  CHECK(std::memcmp(srm.data(), "EVERCART", 8) == 0);
+  CHECK(std::memcmp(srm.data(), "PROMETHS", 8) == 0);
   CHECK(std::memcmp(srm.data() + 0x800 + kControllerPakSize, "PAK2", 4) == 0);
 }
 
 TEST_CASE("golden: FlashRAM sits at the end of the RetroArch file, word-swapped") {
   Bytes fla(kFlashRamSize, 0xFF);
-  std::memcpy(fla.data(), "EVERCART", 8);
+  std::memcpy(fla.data(), "PROMETHS", 8);
   const auto srm = encode(Format::RetroArchMupen64PlusNext, {{{Memory::FlashRam, fla}}}).at(".srm");
-  CHECK(std::memcmp(srm.data() + 0x28800, "REVETRAC", 8) == 0);
+  CHECK(std::memcmp(srm.data() + 0x28800, "MORPSHTE", 8) == 0);
 }
 
 TEST_CASE("unused memories are not written as separate files") {

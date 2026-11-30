@@ -13,6 +13,10 @@
 #include <tuple>
 
 #include "archive.hpp"
+#include "resume.hpp"
+#ifdef __ANDROID__
+#include "android.hpp"
+#endif
 #include "handheld_save.hpp"
 #include "net.hpp"
 #include "pokemon_hints.hpp"
@@ -151,6 +155,20 @@ int App::run() {
 
 bool App::init(std::string& error) {
   SDL_SetAppMetadata("Project Prometheus", P64_VERSION, "org.projectprometheus.app");
+#ifdef __ANDROID__
+  touch_available_ = touch_used_ = true;
+#else
+  if (SDL_getenv("P64_TOUCH")) {
+    // A computer standing in for a phone: the mouse is a finger.
+    touch_available_ = touch_used_ = true;
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");
+  }
+#endif
+#ifdef __ANDROID__
+  // Back opens the menu instead of closing the app; the app is played sideways.
+  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+  SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
     error = SDL_GetError();
     return false;
@@ -164,7 +182,14 @@ bool App::init(std::string& error) {
     SDL_free(pref);
   }
   open_log();
+#ifdef __ANDROID__
+  // The fonts, icon and certificates come inside the app: copied out once, as files.
+  assets_dir_ = pref_dir_ / "assets";
+  if (!android::extract_assets(assets_dir_, error)) return false;
+  net::set_ca_file(utf8(assets_dir_ / "cacert.pem"));
+#else
   assets_dir_ = from_utf8(SDL_GetBasePath() ? SDL_GetBasePath() : "") / "assets";
+#endif
   settings_.load(pref_dir_ / "settings.ini");
   if (settings_.get_int("gba_looks", 0) < 4) {
     // The GBA looks changed while the owner was choosing them (Smooth became xBRZ, Clean MMPX):
@@ -179,8 +204,18 @@ bool App::init(std::string& error) {
   net::set_relay_lookup(settings_.get_int("relay_lookup", 0));
   // Saves for every console share one folder: Memories\N64, Memories\GBA.
   // Earlier versions used Documents\N64 Saves; a computer that has it keeps using it (nothing moves).
+#ifdef __ANDROID__
+  // The app's folder on the phone's shared storage: Memories and Games, reachable from a computer.
+  const fs::path docs_dir = android::storage_dir();
+  if (settings_.get("games_folder").empty()) {
+    std::error_code games_ec;
+    fs::create_directories(docs_dir / "Games", games_ec);
+    settings_.set("games_folder", utf8(docs_dir / "Games"));
+  }
+#else
   const char* docs = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);
   const fs::path docs_dir = docs ? from_utf8(docs) : pref_dir_;
+#endif
   std::error_code lib_ec;
   const fs::path default_library = fs::is_directory(docs_dir / "N64 Saves", lib_ec) ? docs_dir / "N64 Saves"
                                                                                      : docs_dir / "Memories" / "N64";
@@ -196,9 +231,16 @@ bool App::init(std::string& error) {
   gb_library_dir_ = from_utf8(settings_.get("gb_library", utf8(gba_library_dir_.parent_path() / "GB")));
   slot_ = std::clamp(settings_.get_int("state_slot", 1), 1, 10);
 
+  // OpenGL 3.3 core on computers; OpenGL ES 3.0 on Android (and on a computer with P64_GLES=1, to
+  // check the Android drawing code).
+#ifdef __ANDROID__
+  const bool gles = true;
+#else
+  const bool gles = SDL_getenv("P64_GLES") != nullptr;
+#endif
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, gles ? 0 : 3);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, gles ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
@@ -211,14 +253,18 @@ bool App::init(std::string& error) {
   SDL_SetWindowMinimumSize(window_, 640, 400);
   gl_ = SDL_GL_CreateContext(window_);
   if (!gl_) {
-    error = std::string("this PC's graphics driver does not offer OpenGL 3.3: ") + SDL_GetError();
+    error = std::string(gles ? "this device's graphics driver does not offer OpenGL ES 3.0: "
+                             : "this PC's graphics driver does not offer OpenGL 3.3: ") +
+            SDL_GetError();
     return false;
   }
   SDL_GL_MakeCurrent(window_, gl_);
-  if (const char* missing = gl::load()) {
+  if (const char* missing = gl::load(gles)) {
     error = std::string("graphics driver is missing ") + missing;
     return false;
   }
+  SDL_Log("graphics: %s (%s)", reinterpret_cast<const char*>(gl::glGetString(GL_VERSION)),
+          reinterpret_cast<const char*>(gl::glGetString(GL_RENDERER)));
   SDL_GL_SetSwapInterval(1);
   if (!video_.init(error) || !video2_.init(error) || !ui_.init(assets_dir_, error)) return false;
   if (SDL_Surface* icon = SDL_LoadPNG(utf8(assets_dir_ / "icon.png").c_str())) {
@@ -235,6 +281,13 @@ bool App::init(std::string& error) {
   fs::create_directories(core_.save_dir, ec);
   // One emulator core per console, in "cores" next to the program.
   const fs::path base = from_utf8(SDL_GetBasePath() ? SDL_GetBasePath() : "");
+#if defined(__ANDROID__)
+  // Android: the cores are the app's own libraries, loaded by name.
+  n64_core_path_ = "libmupen64plus_next_libretro.so";
+  gba_core_path_ = "libgpsp_libretro.so";
+  psp_core_path_ = "libppsspp_libretro.so";
+  gb_core_path_ = "libgambatte_libretro.so";
+#else
 #if defined(_WIN32)
   const char* ext = ".dll";
 #elif defined(__APPLE__)
@@ -246,6 +299,7 @@ bool App::init(std::string& error) {
   gba_core_path_ = base / "cores" / (std::string("gpsp_libretro") + ext);
   psp_core_path_ = base / "cores" / (std::string("ppsspp_libretro") + ext);
   gb_core_path_ = base / "cores" / (std::string("gambatte_libretro") + ext);
+#endif
   const fs::path core_path = n64_core_path_;
   core_.hooks.video = [this](const void* data, unsigned w, unsigned h, std::size_t pitch) {
     static const bool debug = SDL_getenv("P64_DEBUG") != nullptr;
@@ -343,6 +397,13 @@ bool App::init(std::string& error) {
   core2_.hooks.message = [this](const std::string& m) { toast(m); };
   loaded_system_ = System::N64;
   error = core_.open(core_path);
+  if (!error.empty() && core_.open(gba_core_path_).empty()) {
+    // No N64 core (the Android app until it has one): start with the GBA core; an N64 game then
+    // says its core is missing.
+    SDL_Log("no N64 core (%s): starting with the GBA core", error.c_str());
+    loaded_system_ = System::GBA;
+    error.clear();
+  }
   if (!error.empty()) {
     error += "\n\nExpected the emulator core at:\n" + utf8(core_path) + "\n\nReinstalling Project Prometheus fixes this.";
     return false;
@@ -364,7 +425,7 @@ bool App::init(std::string& error) {
     std::string why;
     auto found = read_games(opt_.rom, &why);
     if (found.empty()) {
-      error = why.empty() ? "No N64 game found in " + utf8(opt_.rom) : "Could not read " + utf8(opt_.rom) + ": " + why;
+      error = why.empty() ? "No game found in " + utf8(opt_.rom) : "Could not read " + utf8(opt_.rom) + ": " + why;
       return false;
     }
     if (opt_.link_host || !opt_.link_join.empty()) {
@@ -681,6 +742,7 @@ bool App::start_game(const Game& game) {
     }
   } else {
     load_game_save();
+    apply_resume_point();  // where it was last stopped, here or on another device
   }
   screen_ = Screen::Playing;
   overlay_ = Overlay::None;
@@ -690,7 +752,9 @@ bool App::start_game(const Game& game) {
   slow_spans_ = 0;
   slow_told_ = false;
   settings_.set("last_game", utf8(game.path));
-  if (!online_game_) toast(game.title + "  -  Esc, right-click or Back on a controller opens the menu", 5);
+  if (!online_game_) {
+    toast(game.title + (touch_available_ ? "  -  Back or Menu opens the menu" : "  -  Esc, right-click or Back on a controller opens the menu"), 5);
+  }
   if (input_.keyboard_shared()) toast("Two players share the keyboard: gamepads work better", 5);
   return true;
 }
@@ -709,6 +773,7 @@ void App::stop_game() {
   }
   link_.attach(nullptr);
   sync_game_save(true);
+  if (!stop_game_quietly_) save_resume_point();  // where it was stopped, to carry on from here or elsewhere
   guest_session_ = false;
   online_game_ = false;
   guest_save_.clear();
@@ -718,7 +783,14 @@ void App::stop_game() {
   loaded_system_ = System::N64;
   core_.save_dir = pref_dir_ / "core";
   core_.system_dir = pref_dir_ / "system";
-  if (const std::string err = core_.open(n64_core_path_); !err.empty()) toast(err, 8);
+  if (const std::string err = core_.open(n64_core_path_); !err.empty()) {
+    // No N64 core (the Android app until it has one): the GBA core waits instead.
+    if (core_.open(gba_core_path_).empty()) {
+      loaded_system_ = System::GBA;
+    } else {
+      toast(err, 8);
+    }
+  }
   input_.set_gba(false);
   input_.set_psp(false);
   input_.load_bindings(settings_);  // back to the usual controls
@@ -922,6 +994,60 @@ void App::sync_game_save(bool force) {
   }
 }
 
+bool App::resume_allowed() const {
+  // Only a game played on its own here: not an online guest's (the host's save), not one linked to
+  // another game (the other side wouldn't be where it was), not during an event.
+  return game_ && handheld::is_handheld(game_->system) && !guest_session_ && !online_game_ && !link_.active() && !game2_ &&
+         event_key_.empty();
+}
+
+void App::save_resume_point() {
+  if (!resume_allowed()) return;
+  const auto state = core_.save_state();
+  if (state.empty()) return;
+  resume::Point p;
+  p.core = core_.info().library_name ? core_.info().library_name : "";
+  p.version = core_.info().library_version ? core_.info().library_version : "";
+  p.saved = resume::iso_now();
+  p.device = backup_.device_name();
+  p.device_id = backup_.device_id();
+  const fs::path library = library_for(game_->system);
+  p.save_id = resume::current_save_id(library, game_->internal_name);
+  const auto save = handheld::snapshot(core_, game_->system);
+  if (!resume::write(resume::dir(library, game_->internal_name), p, state, save)) {
+    SDL_Log("resume: could not keep where %s was stopped", game_->internal_name.c_str());
+  }
+}
+
+void App::apply_resume_point() {
+  if (!resume_allowed()) return;
+  const fs::path library = library_for(game_->system);
+  const fs::path folder = resume::dir(library, game_->internal_name);
+  resume::Point p;
+  if (!resume::read(folder, p)) return;
+  // Only on top of the save it was made on (no progress made since, here or elsewhere), and with the
+  // emulator version that made it.
+  const std::string version = core_.info().library_version ? core_.info().library_version : "";
+  const std::string core = core_.info().library_name ? core_.info().library_name : "";
+  if (p.core != core || p.version != version) {
+    SDL_Log("resume: made by %s %s, not this core (%s %s)", p.core.c_str(), p.version.c_str(), core.c_str(), version.c_str());
+    return;
+  }
+  if (p.save_id != resume::current_save_id(library, game_->internal_name)) {
+    SDL_Log("resume: the game's save has changed since %s: starting from the save", p.saved.c_str());
+    return;
+  }
+  std::vector<uint8_t> state, save;
+  if (!resume::load(folder, state, save) || !core_.load_state(state)) return;
+  if (const auto snap = handheld::snapshot(core_, game_->system); !snap.empty() && save.size() == snap.size()) {
+    handheld::restore(game_->system, handheld::to_save(game_->system, save, core_), core_);
+    last_saved_ram_ = handheld::snapshot(core_, game_->system);  // the same save as the library's
+  }
+  const bool here = p.device_id == backup_.device_id();
+  SDL_Log("resume: carried on from %s on %s", p.saved.c_str(), here ? "this device" : p.device.c_str());
+  toast(here ? "Carried on from where you stopped" : "Carried on from where you stopped on " + (p.device.empty() ? std::string("another device") : p.device), 6);
+}
+
 fs::path App::state_path(int slot) const {
   return library_for(game_->system) / game_->internal_name / "states" / ("slot" + std::to_string(slot) + ".state");
 }
@@ -990,6 +1116,11 @@ void App::load_state() {
 }
 
 void App::choose_games_folder() {
+#ifdef __ANDROID__
+  // Android: pick games (any number); they are copied into the app's Games folder.
+  android::pick_files(user_event_, kGamesPicked, true, from_utf8(settings_.get("games_folder")));
+  return;
+#endif
   auto* info = new std::pair<uint32_t, int>(user_event_, kFolderChosen);
   const std::string current = settings_.get("games_folder");
   SDL_ShowOpenFolderDialog(dialog_done, info, window_, current.empty() ? nullptr : current.c_str(), false);
@@ -1012,6 +1143,10 @@ void App::choose_save_to_import() {
     return;
   }
   const bool is_gba = picked.system == System::GBA;
+#ifdef __ANDROID__
+  android::pick_files(user_event_, kSaveChosen, false, pref_dir_ / "picked");
+  return;
+#endif
   auto* info = new std::pair<uint32_t, int>(user_event_, kSaveChosen);
   SDL_ShowOpenFileDialog(dialog_done, info, window_, picked.system == System::GB ? gb : is_gba ? gba : n64, 1, nullptr, false);
 }
@@ -1391,6 +1526,7 @@ void App::loop() {
     }
 
     const uint64_t t0 = SDL_GetTicksNS();
+    input_.set_touch(touch_visible() ? touch_.buttons() : 0);
     input_.update(static_cast<float>(std::min<uint64_t>(t0 - last_ns_, 100'000'000)) / 1e9f);
     for (auto& n : input_.take_notices()) toast(n, 4);
     // The Pokémon stats shortcut (Controls): opens the page from the game or its menu, and
@@ -1492,13 +1628,67 @@ void App::loop() {
 }
 
 void App::handle(const SDL_Event& e) {
-  if (e.type == SDL_EVENT_QUIT) {
+  if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_TERMINATING) {
     running_ = false;
+    return;
+  }
+  if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.scancode == SDL_SCANCODE_AC_BACK) {
+    // Android's Back: what Esc does (the menu, or back a step).
+    SDL_Event esc = e;
+    esc.key.scancode = SDL_SCANCODE_ESCAPE;
+    esc.key.key = SDLK_ESCAPE;
+    handle(esc);
+    return;
+  }
+  if (touch_available_) {
+    if (e.type == SDL_EVENT_FINGER_DOWN) touch_used_ = true;
+    // A controller or the keyboard in use: the touch controls step aside until the next touch.
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode != SDL_SCANCODE_AC_BACK)) {
+      touch_used_ = false;
+      touch_.release_all();
+    }
+    if (touch_visible() && touch_.handle(e)) return;
+    if (overlay_ != Overlay::None || screen_ != Screen::Playing) touch_.release_all();
+    // The click Android (or SDL) makes from a touch on a control isn't a click.
+    if (touch_visible() && (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                            e.type == SDL_EVENT_MOUSE_MOTION) &&
+        e.button.which == SDL_TOUCH_MOUSEID) {
+      float px = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x, py = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
+      int ww = 1, wh = 1;
+      SDL_GetWindowSize(window_, &ww, &wh);
+      px *= static_cast<float>(out_w_) / static_cast<float>(std::max(1, ww));
+      py *= static_cast<float>(out_h_) / static_cast<float>(std::max(1, wh));
+      if (touch_.hits(px, py)) return;
+    }
+  }
+  if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+    // A phone can close an app in the background at any moment: the game's save goes to the library
+    // now, and the settings with it.
+    if (game_) {
+      sync_game_save(true);
+      save_resume_point();
+      // Up to Drive now, while Android still lets the app run.
+      if (backup_.connected() && backup_.state() == Backup::State::Idle && handheld::is_handheld(game_->system)) {
+        backup_.check(std::string(system_name(game_->system)) + "/" + game_->internal_name);
+      }
+    }
+    settings_.save();
     return;
   }
   if (e.type == user_event_) {
     std::string path = static_cast<char*>(e.user.data1);
     SDL_free(e.user.data1);
+#ifdef __ANDROID__
+    if (e.user.code == kGamesPicked) {
+      // Games picked with Android's picker, copied into the Games folder.
+      const auto added = std::count(path.begin(), path.end(), '\n') + (path.empty() ? 0 : 1);
+      rescan();
+      if (added) toast("Added " + std::to_string(added) + (added == 1 ? " file" : " files"));
+      return;
+    }
+    path = path.substr(0, path.find('\n'));  // one file was asked for
+    if (path.empty()) return;              // nothing picked
+#endif
     if (e.user.code == kFolderChosen) {
       settings_.set("games_folder", path);
       settings_.save();
@@ -2170,6 +2360,11 @@ void App::back_from_picking() {
 // ---------------------------------------------------------------------------------------------
 // Drawing
 
+bool App::touch_visible() const {
+  return touch_available_ && touch_used_ && screen_ == Screen::Playing && overlay_ == Overlay::None && game_ && !game2_ &&
+         handheld::is_handheld(game_->system);
+}
+
 void App::draw() {
   SDL_GetWindowSizeInPixels(window_, &out_w_, &out_h_);
   video_.begin_present(out_w_, out_h_);
@@ -2189,7 +2384,12 @@ void App::draw() {
   drawing_overlay_ = false;
   if (screen_ == Screen::Home) draw_home();
   const bool playing = screen_ == Screen::Playing && overlay_ == Overlay::None;
-  if (playing && mouse_recent()) {
+  if (touch_visible()) {
+    touch_.resize(out_w_, out_h_);
+    touch_.set_layout(game_ && game_->system == System::GB ? TouchControls::Layout::Gb : TouchControls::Layout::Gba);
+    touch_.draw(ui_);
+  }
+  if (playing && (mouse_recent() || touch_visible())) {
     // The mouse moved during a game: offer the menu, for players without a free key or button.
     const float s = out_h_ / 1080.0f;
     draw_button(out_w_ - 32 * s, 28 * s, "Menu", s, false, false, kHitMenuButton, 0, true);
@@ -2254,7 +2454,11 @@ void App::draw_home() {
   };
   std::vector<HintChip> chips;
   if (!games_.empty()) chips.push_back({"Enter", "Play", kHintPlay});
+#ifdef __ANDROID__
+  chips.push_back({"O", "Add games", kHintFolder});  // Android: games are picked, not a folder
+#else
   chips.push_back({"O", games_.empty() ? "Choose games folder" : "Games folder", kHintFolder});
+#endif
   if (!games_.empty()) chips.push_back({"I", "Import a save", kHintImport});
   chips.push_back({"N", net_.active() ? "Online game" : "Play online", kHintOnline});
   chips.push_back({"B", "Back up", kHintBackup});
@@ -2290,8 +2494,13 @@ void App::draw_home() {
     ui_.text(W / 2, cy + 60 * s, "Press O (or Y on a controller) to choose the folder with your N64, GBA, Game Boy and PSP games.", 22 * s,
              kDim, false, Align::Center);
     ui_.text(W / 2, cy + 94 * s, "Zipped games (.zip, .7z, .rar) work too. You can also drop a game onto this window.", 22 * s, kDim, false, Align::Center);
-    const float bw = ui_.measure("Choose games folder", 22 * s, true) + 56 * s;
-    draw_button(W / 2 - bw / 2, cy + 150 * s, "Choose games folder", s, true, false, kHitAddGames);
+#ifdef __ANDROID__
+    const char* add = "Add games";
+#else
+    const char* add = "Choose games folder";
+#endif
+    const float bw = ui_.measure(add, 22 * s, true) + 56 * s;
+    draw_button(W / 2 - bw / 2, cy + 150 * s, add, s, true, false, kHitAddGames);
     return;
   }
 
@@ -2898,7 +3107,8 @@ void App::draw_toasts() {
   while (!toasts_.empty() && toasts_.front().until_ns < now) toasts_.pop_front();
   const float s = out_h_ / 1080.0f;
   // Above the library's footer, or at the top over the online screen (its buttons are at the bottom).
-  const bool top = overlay_ == Overlay::Online || overlay_ == Overlay::Backup;
+  // (and at the top over a game with touch controls, which take the bottom corners and middle).
+  const bool top = overlay_ == Overlay::Online || overlay_ == Overlay::Backup || touch_visible();
   float y = top ? 12 * s : out_h_ - (screen_ == Screen::Home ? 110 : 40) * s;
   for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
     const float left_ms = static_cast<float>(it->until_ns - now) / 1e6f;
@@ -2987,6 +3197,12 @@ void App::start_local_link(const Game& second) {
   // distrust). A build without it (a developer's) copies the core into the app's data folder.
   std::error_code ec;
   const fs::path& lib = core_path(game_->system);
+#ifdef __ANDROID__
+  // Android loads only the libraries the app came with: the second copy is one of them
+  // (libgpsp_libretro_second.so), loaded by name.
+  const fs::path copy = lib.stem().string() + "_second" + lib.extension().string();
+  {
+#else
   const std::string second_name = lib.stem().string() + "-second" + lib.extension().string();
   fs::path copy = lib.parent_path() / second_name;
   if (!fs::is_regular_file(copy, ec)) {
@@ -2998,6 +3214,7 @@ void App::start_local_link(const Game& second) {
       local_mode_.clear();
       return;
     }
+#endif
   }
   if (const std::string err = core2_.open(copy); !err.empty()) {
     toast("Could not start the second game: " + err, 6);

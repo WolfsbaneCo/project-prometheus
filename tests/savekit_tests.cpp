@@ -127,7 +127,7 @@ TEST_CASE("ROM header reads the same in all three dump byte orders") {
 TEST_CASE("inspector reports a short word-swapped SRAM and does not touch it") {
   TempDir dir("inspect");
   const fs::path sra = dir.path / "TESTGAME.sra";
-  put(sra, pj64_sram("PACKED EVERCART TEST SAVE", 4096), fs::file_time_type::clock::now() - 10h);
+  put(sra, pj64_sram("PACKED PROMETHEUS TEST SAVE", 4096), fs::file_time_type::clock::now() - 10h);
   const auto before = fingerprint(dir.path);
 
   const auto reports = inspect_path(dir.path);
@@ -136,7 +136,7 @@ TEST_CASE("inspector reports a short word-swapped SRAM and does not touch it") {
   for (const auto& f : reports.at(0).facts) all += f + "\n";
   CHECK(reports.at(0).kind == "in-game save: SRAM");
   CHECK(all.find("file is 4 KB") != std::string::npos);
-  CHECK(all.find("\"PACKED EVERCART TEST SAVE\"") != std::string::npos);
+  CHECK(all.find("\"PACKED PROMETHEUS TEST SAVE\"") != std::string::npos);
   CHECK(all.find("byte order: word-swapped") != std::string::npos);
   CHECK(fingerprint(dir.path) == before);
 }

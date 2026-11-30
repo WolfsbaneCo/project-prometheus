@@ -80,31 +80,56 @@ include("${CMAKE_CURRENT_LIST_DIR}/cable_order.cmake")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/serial_proto.c" "${P64_SERIAL_PATCHED}")
 
 enable_language(ASM)
-add_library(gpsp_libretro SHARED
+# The dynamic recompiler for the processor it runs on: x86 on computers, 64-bit ARM on Android
+# phones and tablets (gpSP's own arm64 one, as its Android build uses).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  set(P64_GPSP_ARCH ARM64_ARCH)
+  set(P64_GPSP_STUB ${G}/arm/arm64_stub.S)
+else()
+  set(P64_GPSP_ARCH X86_ARCH)
+  set(P64_GPSP_STUB ${G}/x86/x86_stub.S)
+endif()
+set(P64_GPSP_SOURCES
   ${G}/main.c ${G}/gba_memory.c ${G}/savestate.c ${G}/input.c ${G}/sound.c ${G}/cheats.c ${G}/memmap.c
   ${G}/serial.c ${G}/gbp.c ${G}/rfu.c ${CMAKE_CURRENT_BINARY_DIR}/serial_proto.c ${G}/libretro/libretro.c ${G}/gba_cc_lut.c
-  ${G}/cpu_threaded.c ${G}/video.cc ${G}/cpu.cc ${G}/bios_data.S ${G}/x86/x86_stub.S
+  ${G}/cpu_threaded.c ${G}/video.cc ${G}/cpu.cc ${G}/bios_data.S ${P64_GPSP_STUB}
   ${C}/compat/compat_posix_string.c ${C}/compat/compat_strl.c ${C}/compat/fopen_utf8.c
   ${C}/encodings/encoding_utf.c ${C}/file/file_path.c ${C}/file/file_path_io.c
   ${C}/streams/file_stream.c ${C}/string/stdstring.c ${C}/time/rtime.c ${C}/vfs/vfs_implementation.c)
-set_target_properties(gpsp_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET default)
-target_include_directories(gpsp_libretro PRIVATE ${G} ${G}/libretro ${C}/include)
-target_compile_definitions(gpsp_libretro PRIVATE HAVE_STRINGS_H HAVE_STDINT_H HAVE_INTTYPES_H __LIBRETRO__
-  INLINE=inline HAVE_DYNAREC X86_ARCH FRONTEND_SUPPORTS_RGB565 MMAP_JIT_CACHE NDEBUG
-  "GIT_VERSION=\"${P64_GPSP_COMMIT}\"")
-if(WIN32)
-  target_compile_definitions(gpsp_libretro PRIVATE __WIN32__ __WIN32_LIBRETRO__)
-  target_link_options(gpsp_libretro PRIVATE -static-libgcc -static-libstdc++ -s)
+
+function(p64_gpsp_target name)
+  add_library(${name} SHARED ${P64_GPSP_SOURCES})
+  # Android packs only libraries named lib*.so into the app, and loads them by name.
+  if(ANDROID)
+    set_target_properties(${name} PROPERTIES PREFIX "lib" C_VISIBILITY_PRESET default)
+  else()
+    set_target_properties(${name} PROPERTIES PREFIX "" C_VISIBILITY_PRESET default)
+  endif()
+  target_include_directories(${name} PRIVATE ${G} ${G}/libretro ${C}/include)
+  target_compile_definitions(${name} PRIVATE HAVE_STRINGS_H HAVE_STDINT_H HAVE_INTTYPES_H __LIBRETRO__
+    INLINE=inline HAVE_DYNAREC ${P64_GPSP_ARCH} FRONTEND_SUPPORTS_RGB565 MMAP_JIT_CACHE NDEBUG
+    "GIT_VERSION=\"${P64_GPSP_COMMIT}\"")
+  if(WIN32)
+    target_compile_definitions(${name} PRIVATE __WIN32__ __WIN32_LIBRETRO__)
+    target_link_options(${name} PRIVATE -static-libgcc -static-libstdc++ -s)
+  endif()
+  # Its own optimisation and warnings, not this project's picky ones.
+  target_compile_options(${name} PRIVATE -O3 -w $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti -fno-exceptions -std=c++11>)
+  # Only the libretro entry points are visible, as with gpSP's own build.
+  target_link_options(${name} PRIVATE "-Wl,--version-script=${G}/link.T")
+  if(NOT WIN32)
+    target_link_libraries(${name} PRIVATE m)
+  endif()
+endfunction()
+p64_gpsp_target(gpsp_libretro)
+# Android: a second copy for the second game of a local link (two games on one device need two
+# copies of the core). A computer copies the file itself; Android only loads libraries the app
+# came with.
+if(ANDROID)
+  p64_gpsp_target(gpsp_libretro_second)
 endif()
-# Its own optimisation and warnings, not this project's picky ones.
-target_compile_options(gpsp_libretro PRIVATE -O3 -w $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti -fno-exceptions -std=c++11>)
 # .incbin "bios/open_gba_bios.bin" is relative to the source folder.
 set_source_files_properties(${G}/bios_data.S PROPERTIES COMPILE_OPTIONS "-I${G};-Wa,-I${G}")
-# Only the libretro entry points are visible, as with gpSP's own build.
-target_link_options(gpsp_libretro PRIVATE "-Wl,--version-script=${G}/link.T")
-if(NOT WIN32)
-  target_link_libraries(gpsp_libretro PRIVATE m)
-endif()
 
 # Where the GPL source offer points.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/GBA-CORE-SOURCE.txt"
@@ -112,8 +137,8 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/GBA-CORE-SOURCE.txt"
 Source: ${P64_GPSP_REPO}
 Commit: ${P64_GPSP_COMMIT}
 Changed: serial_proto.c, the link cable's timing on the second Game Boy (9 transfers a frame, as a
-real master makes); the change is in apps/prometheus64/third_party/gpsp/CMakeLists.txt of
-Project Prometheus's source.
+real master makes) and the order of its state changes with its data (cable_order.cmake); the
+changes are in apps/prometheus64/third_party/gpsp of Project Prometheus's source.
 Includes the open source GBA BIOS replacement by Normmatt and the VBA/VBA-M team (GPL version 2).
 ")
 

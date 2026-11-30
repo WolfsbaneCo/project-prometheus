@@ -77,7 +77,10 @@ std::string lost(CURLcode r, const char* detail) {
   return "Connection lost (" + why + ")";
 }
 
+std::string g_ca_file;
+
 void secure_defaults(CURL* c) {
+  if (!g_ca_file.empty()) curl_easy_setopt(c, CURLOPT_CAINFO, g_ca_file.c_str());
   // Windows checks whether a certificate was revoked by asking its issuer. When that can't be
   // answered (an antivirus that scans secure connections, a network that blocks the issuer's
   // server), the connection fails although the certificate is fine. Best effort still refuses
@@ -93,6 +96,8 @@ void secure_defaults(CURL* c) {
 }  // namespace
 
 void init() { curl_global_init(CURL_GLOBAL_DEFAULT); }
+
+void set_ca_file(const std::string& path) { g_ca_file = path; }
 
 std::string url_encode(const std::string& s) {
   std::string out;

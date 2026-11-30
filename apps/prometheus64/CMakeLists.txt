@@ -29,7 +29,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE
 add_library(p64_xbrz STATIC third_party/xbrz/xbrz.cpp)
 target_include_directories(p64_xbrz PUBLIC third_party/xbrz)
 
-add_executable(prometheus64 WIN32
+set(P64_APP_SOURCES
   src/app.cpp
   src/handheld_save.cpp
   src/direct.cpp
@@ -39,6 +39,7 @@ add_executable(prometheus64 WIN32
   src/app_backup.cpp
   src/app_online.cpp
   src/backup.cpp
+  src/resume.cpp
   src/google.cpp
   src/json.cpp
   src/net.cpp
@@ -57,6 +58,7 @@ add_executable(prometheus64 WIN32
   src/core.cpp
   src/gl.cpp
   src/input.cpp
+  src/touch.cpp
   src/library.cpp
   src/main.cpp
   src/secret_store.cpp
@@ -64,7 +66,19 @@ add_executable(prometheus64 WIN32
   src/ui.cpp
   src/video.cpp
 )
-set_target_properties(prometheus64 PROPERTIES OUTPUT_NAME ProjectPrometheus)
+if(ANDROID)
+  # Android: the app is a library that SDL's Java activity loads ("main", android/), with the Android
+  # parts in android.cpp.
+  add_library(prometheus64 SHARED ${P64_APP_SOURCES} src/android.cpp)
+  target_link_libraries(prometheus64 PRIVATE android log)
+else()
+  add_executable(prometheus64 WIN32 ${P64_APP_SOURCES})
+endif()
+if(ANDROID)
+  set_target_properties(prometheus64 PROPERTIES OUTPUT_NAME main)
+else()
+  set_target_properties(prometheus64 PROPERTIES OUTPUT_NAME ProjectPrometheus)
+endif()
 target_compile_definitions(prometheus64 PRIVATE P64_VERSION="${PROJECT_VERSION}")
 # Google Drive backup: the app's Google client ID (and the installed-app client "secret", which
 # Google doesn't treat as secret). Given by CI from repository secrets, never stored in the repo.
@@ -74,7 +88,14 @@ target_compile_definitions(prometheus64 PRIVATE P64_GOOGLE_CLIENT_ID="${P64_GOOG
                            P64_GOOGLE_CLIENT_SECRET="${P64_GOOGLE_CLIENT_SECRET}")
 target_include_directories(prometheus64 PRIVATE src third_party/libretro third_party/stb
                            "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(prometheus64 PRIVATE savekit SDL3::SDL3-static p64_archive p64_curl p64_xbrz p64_warnings)
+# SDL is built into the app. On Android all of it is kept: its Java side calls into it by name
+# (the controllers, the sound, the screen), which a plain static link would drop as unused.
+if(ANDROID)
+  set(P64_SDL_LINK "$<LINK_LIBRARY:WHOLE_ARCHIVE,SDL3::SDL3-static>")
+else()
+  set(P64_SDL_LINK SDL3::SDL3-static)
+endif()
+target_link_libraries(prometheus64 PRIVATE savekit ${P64_SDL_LINK} p64_archive p64_curl p64_xbrz p64_warnings)
 # The GBA core is built with the app and goes in "cores" next to it (the N64 core is put there by
 # tools/build-core-windows.sh, or by hand on other systems).
 if(TARGET gambatte_libretro)
@@ -168,4 +189,8 @@ add_test(NAME pokemon_stats COMMAND pokemon_stats_tests)
     target_link_libraries(direct_tests PRIVATE ws2_32)
   endif()
   add_test(NAME direct COMMAND direct_tests)
+  add_executable(touch_tests tests/touch_tests.cpp src/touch.cpp src/ui.cpp src/gl.cpp)
+  target_include_directories(touch_tests PRIVATE src third_party/libretro third_party/stb)
+  target_link_libraries(touch_tests PRIVATE SDL3::SDL3-static p64_warnings)
+  add_test(NAME touch COMMAND touch_tests)
 endif()
