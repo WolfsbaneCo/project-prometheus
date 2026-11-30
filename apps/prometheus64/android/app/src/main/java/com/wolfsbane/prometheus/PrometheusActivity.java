@@ -38,6 +38,21 @@ public class PrometheusActivity extends SDLActivity {
     return args != null ? args : new String[0];
   }
 
+  // Why Android closes the activity, in the log: SDL can't start twice in one process, so a change
+  // that recreates the activity (one the manifest doesn't list) ends the app.
+  @Override
+  protected void onDestroy() {
+    android.util.Log.v("Prometheus", "onDestroy: finishing " + isFinishing() + ", changing configurations 0x"
+        + Integer.toHexString(getChangingConfigurations()));
+    super.onDestroy();
+  }
+
+  @Override
+  public void onConfigurationChanged(android.content.res.Configuration config) {
+    android.util.Log.v("Prometheus", "configuration changed: " + config);
+    super.onConfigurationChanged(config);
+  }
+
   /** Opens the picker; the files picked are copied into {@code dest} and reported back. */
   public static void pickFiles(final int code, final boolean multiple, final String dest) {
     final Activity activity = (Activity) getContext();
