@@ -62,6 +62,8 @@ class Input {
   void init();
   // Returns true when the event was used to seat a player (so it should not also act in menus).
   bool handle_event(const SDL_Event& e);
+  // The on-screen touch controls' buttons (touch.hpp), for player 1.
+  void set_touch(uint32_t buttons) { touch_buttons_ = buttons; }
   void update(float dt);
 
   int16_t retro_state(unsigned port, unsigned device, unsigned index, unsigned id) const;
@@ -135,6 +137,7 @@ class Input {
   std::array<float, kPlayers> kb_x_{}, kb_y_{};  // smoothed keyboard stick
   std::array<uint16_t, kPlayers> rumble_strong_{}, rumble_weak_{};
   std::array<uint32_t, kPlayers> test_buttons_{};
+  uint32_t touch_buttons_ = 0;
   std::array<float, kPlayers> test_x_{}, test_y_{};
   bool test_speed_ = false;
   bool test_stats_ = false, stats_held_ = false, stats_pressed_ = false;

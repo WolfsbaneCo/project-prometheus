@@ -44,7 +44,12 @@ std::string stamp(Clock::time_point t) {
 }
 
 Clock::time_point modified_time(const fs::path& p) {
+#if defined(_LIBCPP_VERSION)
+  // libc++ (Android's, Apple's) has no clock_cast yet; its file clock converts itself.
+  return std::chrono::time_point_cast<Clock::duration>(std::chrono::file_clock::to_sys(fs::last_write_time(p)));
+#else
   return std::chrono::clock_cast<Clock>(fs::last_write_time(p));
+#endif
 }
 
 std::string lower(std::string s) {

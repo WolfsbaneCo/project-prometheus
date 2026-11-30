@@ -155,6 +155,15 @@ int App::run() {
 bool App::init(std::string& error) {
   SDL_SetAppMetadata("Project Prometheus", P64_VERSION, "org.projectprometheus.app");
 #ifdef __ANDROID__
+  touch_available_ = touch_used_ = true;
+#else
+  if (SDL_getenv("P64_TOUCH")) {
+    // A computer standing in for a phone: the mouse is a finger.
+    touch_available_ = touch_used_ = true;
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");
+  }
+#endif
+#ifdef __ANDROID__
   // Back opens the menu instead of closing the app; the app is played sideways.
   SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
   SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
@@ -1458,6 +1467,7 @@ void App::loop() {
     }
 
     const uint64_t t0 = SDL_GetTicksNS();
+    input_.set_touch(touch_visible() ? touch_.buttons() : 0);
     input_.update(static_cast<float>(std::min<uint64_t>(t0 - last_ns_, 100'000'000)) / 1e9f);
     for (auto& n : input_.take_notices()) toast(n, 4);
     // The Pokémon stats shortcut (Controls): opens the page from the game or its menu, and
@@ -1570,6 +1580,27 @@ void App::handle(const SDL_Event& e) {
     esc.key.key = SDLK_ESCAPE;
     handle(esc);
     return;
+  }
+  if (touch_available_) {
+    if (e.type == SDL_EVENT_FINGER_DOWN) touch_used_ = true;
+    // A controller or the keyboard in use: the touch controls step aside until the next touch.
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode != SDL_SCANCODE_AC_BACK)) {
+      touch_used_ = false;
+      touch_.release_all();
+    }
+    if (touch_visible() && touch_.handle(e)) return;
+    if (overlay_ != Overlay::None || screen_ != Screen::Playing) touch_.release_all();
+    // The click Android (or SDL) makes from a touch on a control isn't a click.
+    if (touch_visible() && (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                            e.type == SDL_EVENT_MOUSE_MOTION) &&
+        e.button.which == SDL_TOUCH_MOUSEID) {
+      float px = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x, py = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
+      int ww = 1, wh = 1;
+      SDL_GetWindowSize(window_, &ww, &wh);
+      px *= static_cast<float>(out_w_) / static_cast<float>(std::max(1, ww));
+      py *= static_cast<float>(out_h_) / static_cast<float>(std::max(1, wh));
+      if (touch_.hits(px, py)) return;
+    }
   }
   if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
     // A phone can close an app in the background at any moment: the game's save goes to the library
@@ -2263,6 +2294,11 @@ void App::back_from_picking() {
 // ---------------------------------------------------------------------------------------------
 // Drawing
 
+bool App::touch_visible() const {
+  return touch_available_ && touch_used_ && screen_ == Screen::Playing && overlay_ == Overlay::None && game_ && !game2_ &&
+         handheld::is_handheld(game_->system);
+}
+
 void App::draw() {
   SDL_GetWindowSizeInPixels(window_, &out_w_, &out_h_);
   video_.begin_present(out_w_, out_h_);
@@ -2282,7 +2318,12 @@ void App::draw() {
   drawing_overlay_ = false;
   if (screen_ == Screen::Home) draw_home();
   const bool playing = screen_ == Screen::Playing && overlay_ == Overlay::None;
-  if (playing && mouse_recent()) {
+  if (touch_visible()) {
+    touch_.resize(out_w_, out_h_);
+    touch_.set_layout(game_ && game_->system == System::GB ? TouchControls::Layout::Gb : TouchControls::Layout::Gba);
+    touch_.draw(ui_);
+  }
+  if (playing && (mouse_recent() || touch_visible())) {
     // The mouse moved during a game: offer the menu, for players without a free key or button.
     const float s = out_h_ / 1080.0f;
     draw_button(out_w_ - 32 * s, 28 * s, "Menu", s, false, false, kHitMenuButton, 0, true);

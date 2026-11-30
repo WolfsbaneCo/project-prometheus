@@ -57,6 +57,7 @@ set(P64_APP_SOURCES
   src/core.cpp
   src/gl.cpp
   src/input.cpp
+  src/touch.cpp
   src/library.cpp
   src/main.cpp
   src/secret_store.cpp
@@ -187,4 +188,8 @@ add_test(NAME pokemon_stats COMMAND pokemon_stats_tests)
     target_link_libraries(direct_tests PRIVATE ws2_32)
   endif()
   add_test(NAME direct COMMAND direct_tests)
+  add_executable(touch_tests tests/touch_tests.cpp src/touch.cpp src/ui.cpp src/gl.cpp)
+  target_include_directories(touch_tests PRIVATE src third_party/libretro third_party/stb)
+  target_link_libraries(touch_tests PRIVATE SDL3::SDL3-static p64_warnings)
+  add_test(NAME touch COMMAND touch_tests)
 endif()

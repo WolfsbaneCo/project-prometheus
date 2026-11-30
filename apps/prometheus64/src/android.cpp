@@ -23,8 +23,8 @@ std::string property(const char* name) {
 }  // namespace
 
 std::filesystem::path storage_dir() {
-  if (const char* ext = SDL_GetAndroidExternalStoragePath()) return std::filesystem::u8path(ext);
-  if (const char* in = SDL_GetAndroidInternalStoragePath()) return std::filesystem::u8path(in);
+  if (const char* ext = SDL_GetAndroidExternalStoragePath()) return std::filesystem::path(ext);  // Android paths are UTF-8
+  if (const char* in = SDL_GetAndroidInternalStoragePath()) return std::filesystem::path(in);
   return ".";
 }
 
@@ -68,7 +68,7 @@ void pick_files(uint32_t event, int code, bool multiple, const std::filesystem::
   jclass cls = env->GetObjectClass(activity);
   jmethodID pick = env->GetStaticMethodID(cls, "pickFiles", "(IZLjava/lang/String;)V");
   if (pick) {
-    jstring where = env->NewStringUTF(dest.u8string().c_str());
+    jstring where = env->NewStringUTF(dest.string().c_str());
     env->CallStaticVoidMethod(cls, pick, static_cast<jint>(code), static_cast<jboolean>(multiple), where);
     env->DeleteLocalRef(where);
   }

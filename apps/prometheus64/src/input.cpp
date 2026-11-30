@@ -300,6 +300,7 @@ void Input::update(float dt) {
       st.y = axis(g, SDL_GAMEPAD_AXIS_LEFTY);
     }
     st.buttons |= test_buttons_[p];
+    if (p == 0) st.buttons |= touch_buttons_;
     if (test_x_[p] != 0 || test_y_[p] != 0) {
       st.x = test_x_[p];
       st.y = test_y_[p];

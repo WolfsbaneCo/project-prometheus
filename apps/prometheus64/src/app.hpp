@@ -19,6 +19,7 @@
 #include "cloudflare.hpp"
 #include "core.hpp"
 #include "input.hpp"
+#include "touch.hpp"
 #include "library.hpp"
 #include "cable_station.hpp"
 #include "gift_station.hpp"
@@ -268,6 +269,11 @@ class App {
   uint64_t pending2_since_ = 0;
   Audio audio_;
   Input input_;
+  // On-screen controls for touch screens (touch.hpp): shown on Android, and on a computer with
+  // P64_TOUCH=1; hidden while a controller or the keyboard is being used, back at the next touch.
+  TouchControls touch_;
+  bool touch_available_ = false, touch_used_ = false;
+  bool touch_visible() const;
   Ui ui_;
   Settings settings_;
   std::filesystem::path pref_dir_, assets_dir_, library_dir_, gba_library_dir_, psp_library_dir_, gb_library_dir_;
