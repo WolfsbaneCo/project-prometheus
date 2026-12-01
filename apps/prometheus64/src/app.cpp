@@ -156,18 +156,16 @@ int App::run() {
 bool App::init(std::string& error) {
   SDL_SetAppMetadata("Project Prometheus", P64_VERSION, "org.projectprometheus.app");
 #ifdef __ANDROID__
-  touch_available_ = touch_used_ = true;
+  phone_ui_ = touch_available_ = touch_used_ = true;
+  // Back opens the menu (or goes back a page) instead of closing the app.
+  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #else
-  if (SDL_getenv("P64_TOUCH")) {
-    // A computer standing in for a phone: the mouse is a finger.
+  // A computer standing in for a phone: the phone interface, the mouse as a finger.
+  phone_ui_ = SDL_getenv("P64_PHONE") != nullptr;
+  if (phone_ui_ || SDL_getenv("P64_TOUCH")) {
     touch_available_ = touch_used_ = true;
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");
   }
-#endif
-#ifdef __ANDROID__
-  // Back opens the menu instead of closing the app; the app is played sideways.
-  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
-  SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
     error = SDL_GetError();
@@ -250,7 +248,8 @@ bool App::init(std::string& error) {
     error = std::string("could not open a window: ") + SDL_GetError();
     return false;
   }
-  SDL_SetWindowMinimumSize(window_, 640, 400);
+  if (!phone_ui_) SDL_SetWindowMinimumSize(window_, 640, 400);
+  apply_orientation();
   gl_ = SDL_GL_CreateContext(window_);
   if (!gl_) {
     error = std::string(gles ? "this device's graphics driver does not offer OpenGL ES 3.0: "
@@ -753,7 +752,7 @@ bool App::start_game(const Game& game) {
   slow_told_ = false;
   settings_.set("last_game", utf8(game.path));
   if (!online_game_) {
-    toast(game.title + (touch_available_ ? "  -  Back or Menu opens the menu" : "  -  Esc, right-click or Back on a controller opens the menu"), 5);
+    toast(game.title + (touch_available_ ? "  -  the three bars, or Back, open the menu" : "  -  Esc, right-click or Back on a controller opens the menu"), 5);
   }
   if (input_.keyboard_shared()) toast("Two players share the keyboard: gamepads work better", 5);
   return true;
@@ -796,6 +795,7 @@ void App::stop_game() {
   input_.load_bindings(settings_);  // back to the usual controls
   audio_.close();
   fast_ = false;  // a game left mid speed-up: the next one starts at its own pace
+  fast_toggle_ = false;
   audio_.set_fast(1);
   video_.clear_frame();
   game_.reset();
@@ -1371,7 +1371,7 @@ void App::run_frames() {
   // Not while linked or at an event, where the other side expects the game's own pace. Its sound
   // plays along, sped up as much (Audio::set_fast), and back to normal the moment it ends.
   const bool fast = game_ && (handheld::is_handheld(game_->system) || game_->system == System::PSP) && !link_.active() && !local_.active() && event_key_.empty() &&
-                    overlay_ == Overlay::None && input_.speed_held();
+                    overlay_ == Overlay::None && (input_.speed_held() || fast_toggle_);
   if (fast != fast_) {
     fast_ = fast;
     audio_.clear();
@@ -1514,6 +1514,9 @@ void App::loop() {
       m.button.down = true;
       m.button.clicks = comma2 == std::string::npos ? 1 : static_cast<Uint8>(std::stoi(c.substr(comma2 + 1)));
       handle(m);
+      m.type = SDL_EVENT_MOUSE_BUTTON_UP;  // the phone interface acts when the finger lifts
+      m.button.down = false;
+      handle(m);
     }
 
     // Test mode: held N64 buttons ("from-to:player:button").
@@ -1527,6 +1530,24 @@ void App::loop() {
 
     const uint64_t t0 = SDL_GetTicksNS();
     input_.set_touch(touch_visible() ? touch_.buttons() : 0);
+    if (const uint32_t presses = touch_.take_presses()) {
+      // The touch controls' own buttons, and a short buzz for any press (Settings: Vibrate on press).
+#ifdef __ANDROID__
+      if (settings_.get_int("touch_vibrate", 1)) android::vibrate(12);
+#endif
+      if (presses & (1u << TouchControls::kMenuBit)) {
+        touch_.release_all();
+        open_menu();
+      }
+      if (presses & (1u << TouchControls::kFastBit) && game_) {
+        if (link_.active() || local_.active() || !event_key_.empty()) {
+          toast("Fast-forward is off while linked: the other game expects this one's own pace", 4);
+        } else {
+          fast_toggle_ = !fast_toggle_;
+        }
+      }
+    }
+    touch_.set_fast_shown(fast_);
     input_.update(static_cast<float>(std::min<uint64_t>(t0 - last_ns_, 100'000'000)) / 1e9f);
     for (auto& n : input_.take_notices()) toast(n, 4);
     // The Pokémon stats shortcut (Controls): opens the page from the game or its menu, and
@@ -1630,6 +1651,14 @@ void App::loop() {
 void App::handle(const SDL_Event& e) {
   if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_TERMINATING) {
     running_ = false;
+    return;
+  }
+  if (phone_ui_ && e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_AC_BACK && screen_ == Screen::Home &&
+      overlay_ == Overlay::None) {
+    // Back on the library: to the background, as Android apps go (the app isn't closed).
+#ifdef __ANDROID__
+    android::move_to_background();
+#endif
     return;
   }
   if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.scancode == SDL_SCANCODE_AC_BACK) {
@@ -1739,6 +1768,11 @@ void App::handle(const SDL_Event& e) {
   // The Controls screen waiting for a key or button gets it before anything else can act on it.
   if (overlay_ == Overlay::Controls && controls_capture_ && handle_capture(e)) return;
   if (handle_text(e)) return;
+  if (phone_ui_ && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                    e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_WHEEL)) {
+    handle_phone_pointer(e);  // taps act when the finger lifts; a drag scrolls
+    return;
+  }
   if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_WHEEL) {
     handle_mouse(e);
     return;
@@ -1896,6 +1930,10 @@ void App::ui_action(int action) {
   }
   if (overlay_ == Overlay::Backup) {
     backup_action(action);
+    return;
+  }
+  if (overlay_ == Overlay::Settings) {
+    if (action == kBack || action == kMenu) overlay_ = settings_return_;
     return;
   }
   if (overlay_ == Overlay::Seating || overlay_ == Overlay::Help) {
@@ -2367,6 +2405,7 @@ bool App::touch_visible() const {
 
 void App::draw() {
   SDL_GetWindowSizeInPixels(window_, &out_w_, &out_h_);
+  update_phone_metrics();
   video_.begin_present(out_w_, out_h_);
   if (screen_ == Screen::Playing && game_ && game2_) {
     // Two games linked here: side by side, the first on the left.
@@ -2376,27 +2415,51 @@ void App::draw() {
     video2_.set_viewport(half, 0, out_w_ - half, out_h_);
     video2_.draw_game(out_w_ - half, out_h_, gba_look_for(*game2_, core2_));
     video_.set_viewport(0, 0, out_w_, out_h_);
+  } else if (screen_ == Screen::Playing && game_ && upright()) {
+    // A phone held upright: the picture at the top, the controls below it.
+    const TouchControls::Area a = game_area();
+    const int gw = static_cast<int>(a.w), gh = static_cast<int>(a.h);
+    video_.set_viewport(static_cast<int>(a.x), out_h_ - static_cast<int>(a.y) - gh, gw, gh);
+    video_.draw_game(gw, gh, current_look());
+    video_.set_viewport(0, 0, out_w_, out_h_);
   } else if (screen_ == Screen::Playing && game_) {
     video_.draw_game(out_w_, out_h_, current_look());
   }
   ui_.begin(out_w_, out_h_);
   hits_.clear();
   drawing_overlay_ = false;
-  if (screen_ == Screen::Home) draw_home();
+  if (screen_ == Screen::Home) {
+    if (phone_ui_) {
+      draw_phone_home();
+    } else {
+      draw_home();
+    }
+  }
   const bool playing = screen_ == Screen::Playing && overlay_ == Overlay::None;
   if (touch_visible()) {
-    touch_.resize(out_w_, out_h_);
-    touch_.set_layout(game_ && game_->system == System::GB ? TouchControls::Layout::Gb : TouchControls::Layout::Gba);
-    touch_.draw(ui_);
+    TouchControls::Setup ts;
+    ts.width = out_w_;
+    ts.height = out_h_;
+    ts.density = phone_ui_ ? density_ : std::max(1.0f, out_h_ / 400.0f);
+    ts.scale = touch_scale();
+    ts.upright = upright();
+    const TouchControls::Area pic = game_area();
+    ts.area = ts.upright ? TouchControls::Area{0, pic.y + pic.h, static_cast<float>(out_w_), out_h_ - (pic.y + pic.h)}
+                         : TouchControls::Area{0, 0, static_cast<float>(out_w_), static_cast<float>(out_h_)};
+    ts.safe = phone_ui_ ? safe_ : TouchControls::Area{0, 0, static_cast<float>(out_w_), static_cast<float>(out_h_)};
+    ts.layout = game_ && game_->system == System::GB ? TouchControls::Layout::Gb : TouchControls::Layout::Gba;
+    touch_.configure(ts);
+    touch_.draw(ui_, touch_opacity());
   }
-  if (playing && (mouse_recent() || touch_visible())) {
+  if (playing && !touch_visible() && mouse_recent()) {
     // The mouse moved during a game: offer the menu, for players without a free key or button.
     const float s = out_h_ / 1080.0f;
     draw_button(out_w_ - 32 * s, 28 * s, "Menu", s, false, false, kHitMenuButton, 0, true);
   }
   if (playing && game2_) draw_local_link_labels();
-  if (playing && fast_) {
-    // Sped up: a small sign in the corner, so a game running fast is never a surprise.
+  if (playing && fast_ && !touch_visible()) {
+    // Sped up: a small sign in the corner, so a game running fast is never a surprise (with touch
+    // controls, the Fast-forward button is lit instead).
     const float s = out_h_ / 1080.0f;
     const std::string t = std::to_string(fast_times()) + "x speed";
     const float w = ui_.measure(t, 20 * s, true) + 36 * s;
@@ -2404,14 +2467,25 @@ void App::draw() {
     ui_.text(24 * s + w / 2, 24 * s + 10 * s, t, 20 * s, kText, true, Align::Center);
   }
   drawing_overlay_ = true;
-  if (overlay_ == Overlay::Menu) draw_menu();
+  if (phone_ui_) {
+    // The phone's own pages; the computer's Controls and Who's playing screens as they are.
+    if (overlay_ == Overlay::Menu) draw_phone_menu();
+    if (overlay_ == Overlay::Help) draw_phone_help();
+    if (overlay_ == Overlay::Settings) draw_phone_settings();
+    if (overlay_ == Overlay::Online) draw_phone_online();
+    if (overlay_ == Overlay::Backup) draw_phone_backup();
+  } else {
+    if (overlay_ == Overlay::Menu) draw_menu();
+    if (overlay_ == Overlay::Help) draw_help();
+    if (overlay_ == Overlay::Online) draw_online();
+    if (overlay_ == Overlay::Backup) draw_backup();
+  }
   if (overlay_ == Overlay::Seating) draw_seating();
-  if (overlay_ == Overlay::Help) draw_help();
   if (overlay_ == Overlay::Controls) draw_controls();
-  if (overlay_ == Overlay::Online) draw_online();
-  if (overlay_ == Overlay::Backup) draw_backup();
   draw_online_status();
-  if (overlay_ == Overlay::None || overlay_ == Overlay::Online || overlay_ == Overlay::Backup) draw_toasts();  // messages wait while a menu is open
+  if (overlay_ == Overlay::None || overlay_ == Overlay::Online || overlay_ == Overlay::Backup || overlay_ == Overlay::Settings) {
+    draw_toasts();  // messages wait while a menu is open
+  }
   ui_.end();
   if (!playing || mouse_recent()) {
     SDL_ShowCursor();
@@ -2840,6 +2914,23 @@ void App::click(const Hit& h, int clicks) {
     case kHitOnline: online_click(h.arg); break;
     case kHitBackup: backup_click(h.arg); break;
     case kHitField: focus_field(static_cast<TextField>(h.arg)); break;
+    case kHitPhone: phone_activate(static_cast<std::size_t>(h.arg / 4), h.arg % 4 == 1 ? -1 : h.arg % 4 == 2 ? 1 : 0); break;
+    case kHitPhoneBack: phone_back(); break;
+    case kHitPhoneTile:
+      if (h.arg >= 0 && h.arg < static_cast<int>(games_.size())) {
+        selected_ = h.arg;
+        start_game(games_[static_cast<std::size_t>(h.arg)]);
+      }
+      break;
+    case kHitPhoneNav:
+      switch (h.arg) {
+        case 1: open_online(); break;
+        case 2: open_backup(); break;
+        case 3: open_settings(); break;
+        case 4: choose_games_folder(); break;
+        default: break;
+      }
+      break;
     default:
       if (overlay_ == Overlay::Online) focus_field(TextField::None);  // a click elsewhere leaves the text field
       break;  // kHitPanel: a click on a menu's background does nothing
@@ -3103,6 +3194,10 @@ void App::draw_controls() {
 }
 
 void App::draw_toasts() {
+  if (phone_ui_) {
+    draw_phone_toasts();
+    return;
+  }
   const uint64_t now = SDL_GetTicksNS();
   while (!toasts_.empty() && toasts_.front().until_ns < now) toasts_.pop_front();
   const float s = out_h_ / 1080.0f;

@@ -30,7 +30,10 @@ inline bool menu_adjustable(int id) { return id == kSaveState || id == kLoadStat
 // Clickable areas (App::Hit::kind).
 enum HitKind {
   kHitPanel, kHitTile, kHitAddGames, kHitHint, kHitMenuRow, kHitMenuDec, kHitMenuInc, kHitMenuButton, kHitTab,
-  kHitEntry, kHitSeatingDone, kHitSeatRemove, kHitSeatingReset, kHitOnline, kHitField, kHitBackup
+  kHitEntry, kHitSeatingDone, kHitSeatRemove, kHitSeatingReset, kHitOnline, kHitField, kHitBackup,
+  // The phone interface (app_phone.cpp): a row of a page (arg: row * 4 + 0 the row, 1 its "<", 2 its
+  // ">"), the page's back arrow, a game's tile (arg: its index), the library's places.
+  kHitPhone, kHitPhoneBack, kHitPhoneTile, kHitPhoneNav
 };
 // Footer shortcuts on the library screen (kHitHint arg).
 enum HintId {

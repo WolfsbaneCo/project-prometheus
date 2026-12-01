@@ -8,40 +8,79 @@
 
 namespace p64 {
 
-void TouchControls::set_layout(Layout layout) {
-  if (layout == layout_) return;
-  layout_ = layout;
-  place();
-}
-
-void TouchControls::resize(int width, int height) {
-  if (width == width_ && height == height_) return;
-  width_ = width;
-  height_ = height;
+void TouchControls::configure(const Setup& setup) {
+  if (setup == setup_) return;
+  setup_ = setup;
   place();
 }
 
 void TouchControls::place() {
   buttons_.clear();
-  if (width_ <= 0 || height_ <= 0) return;
-  const float W = static_cast<float>(width_), H = static_cast<float>(height_);
-  // One unit: a ninth of the height (a thumb's width on a phone held sideways), less on a wide tablet.
-  const float u = std::min(H / 9.0f, W / 16.0f);
-  pad_r_ = 1.75f * u;
-  pad_x_ = 0.55f * u + pad_r_;
-  pad_y_ = H - 0.75f * u - pad_r_;
-  // A and B as on a GBA: A up and to the right of B.
-  const float face = 1.9f * u;
-  buttons_.push_back({kA, W - 1.4f * u, H - 3.2f * u, face, face, "A", true});
-  buttons_.push_back({kB, W - 3.5f * u, H - 2.1f * u, face, face, "B", true});
-  // Start and Select: small, low in the middle, as on the console.
-  buttons_.push_back({kZ, W / 2 - 1.35f * u, H - 0.55f * u, 2.2f * u, 0.75f * u, "SELECT", false});
-  buttons_.push_back({kStart, W / 2 + 1.35f * u, H - 0.55f * u, 2.2f * u, 0.75f * u, "START", false});
-  if (layout_ == Layout::Gba) {
-    // L and R in the top corners, below the Menu button.
-    buttons_.push_back({kL, 1.9f * u, 2.1f * u, 3.0f * u, 1.1f * u, "L", false});
-    buttons_.push_back({kR, W - 1.9f * u, 2.1f * u, 3.0f * u, 1.1f * u, "R", false});
+  const Setup& s = setup_;
+  if (s.width <= 0 || s.height <= 0) return;
+  const float dp = s.density, k = s.scale;
+  const Area& a = s.area;
+  const Area& safe = s.safe;
+  const bool gba = s.layout == Layout::Gba;
+  const float margin = 18 * dp;
+  // The secondary buttons: shoulder buttons (L, R), Start and Select, Menu and Fast-forward.
+  const float shoulder_w = 96 * dp * k, shoulder_h = 42 * dp * k;
+  const float small_w = 74 * dp * k, small_h = 32 * dp * k;
+  const float app_w = 62 * dp, app_h = 38 * dp;
+  float r;  // the D-pad's radius
+  float fx, fy;  // the centre of A and B
+  if (!s.upright) {
+    // Sideways: the clusters in the bottom corners, the app's buttons in the top ones. The D-pad is
+    // about 145 dp across (a thumb's reach), less on a short screen.
+    r = std::min(72 * dp * k, (safe.h - shoulder_h - 3 * margin) * 0.36f);
+    pad_x_ = safe.x + margin + r;
+    pad_y_ = safe.y + safe.h - margin - r;
+    fx = safe.x + safe.w - margin - r;
+    fy = pad_y_;
+    if (gba) {
+      buttons_.push_back({kL, pad_x_, pad_y_ - r - margin - shoulder_h / 2, shoulder_w, shoulder_h, "L", false});
+      buttons_.push_back({kR, fx, fy - r - margin - shoulder_h / 2, shoulder_w, shoulder_h, "R", false});
+    }
+    const float low = safe.y + safe.h - margin * 0.7f - small_h / 2;
+    buttons_.push_back({kZ, pad_x_ + r + margin + small_w / 2, low, small_w, small_h, "SELECT", false});
+    buttons_.push_back({kStart, fx - r - margin - small_w / 2, low, small_w, small_h, "START", false});
+    const float top = safe.y + margin * 0.7f + app_h / 2;
+    buttons_.push_back({kFastBit, safe.x + margin + app_w / 2, top, app_w, app_h, "", false});
+    buttons_.push_back({kMenuBit, safe.x + safe.w - margin - app_w / 2, top, app_w, app_h, "", false});
+    message_y_ = safe.y + margin * 0.7f;
+  } else {
+    // Upright: the space below the picture, laid out from the bottom up, where the thumbs rest
+    // (Lemuroid does the same): Start and Select at the bottom, the two clusters just above them, L
+    // and R over the clusters. The app's buttons sit in the top corners, under the picture; messages
+    // go in the space between them and the clusters.
+    const float bottom = std::min(a.y + a.h, safe.y + safe.h);
+    const float low = bottom - margin * 0.6f - small_h / 2;
+    const float top_band = margin * 0.6f + app_h + margin * 0.6f;
+    const float shoulders = gba ? shoulder_h + margin * 0.8f : 0;
+    const float base = low - small_h / 2 - margin * 0.5f;  // the clusters' lowest point
+    const float room = base - (a.y + top_band) - shoulders;
+    r = std::max(1.0f, std::min({72 * dp * k, room / 2, a.w * 0.21f}));
+    pad_x_ = a.x + margin + r;
+    pad_y_ = base - r;
+    fx = a.x + a.w - margin - r;
+    fy = pad_y_;
+    if (gba) {
+      const float sy = pad_y_ - r - margin * 0.8f - shoulder_h / 2;
+      buttons_.push_back({kL, pad_x_, sy, shoulder_w, shoulder_h, "L", false});
+      buttons_.push_back({kR, fx, sy, shoulder_w, shoulder_h, "R", false});
+    }
+    const float app_y = a.y + margin * 0.6f + app_h / 2;
+    buttons_.push_back({kFastBit, a.x + margin + app_w / 2, app_y, app_w, app_h, "", false});
+    buttons_.push_back({kMenuBit, a.x + a.w - margin - app_w / 2, app_y, app_w, app_h, "", false});
+    buttons_.push_back({kZ, a.x + a.w / 2 - small_w / 2 - 10 * dp, low, small_w, small_h, "SELECT", false});
+    buttons_.push_back({kStart, a.x + a.w / 2 + small_w / 2 + 10 * dp, low, small_w, small_h, "START", false});
+    message_y_ = a.y + top_band;
   }
+  pad_r_ = r;
+  // A and B as on a GBA: A up and to the right of B, tilted as a thumb rests.
+  const float face = std::min(68 * dp * k, r * 0.95f);
+  buttons_.push_back({kA, fx + r * 0.47f, fy - r * 0.30f, face, face, "A", true});
+  buttons_.push_back({kB, fx - r * 0.47f, fy + r * 0.30f, face, face, "B", true});
 }
 
 uint32_t TouchControls::at(float x, float y) const {
@@ -90,38 +129,56 @@ bool TouchControls::handle(const SDL_Event& e) {
       e.type != SDL_EVENT_FINGER_CANCELED) {
     return false;
   }
-  const float x = e.tfinger.x * static_cast<float>(width_), y = e.tfinger.y * static_cast<float>(height_);
-  if (e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) {
-    const bool had = fingers_.erase(e.tfinger.fingerID) > 0;
-    return had;
-  }
+  const float x = e.tfinger.x * static_cast<float>(setup_.width), y = e.tfinger.y * static_cast<float>(setup_.height);
+  if (e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) return fingers_.erase(e.tfinger.fingerID) > 0;
+  uint32_t before = buttons();
+  for (const auto& [id, b] : fingers_) before |= b & kAppBits;
   if (e.type == SDL_EVENT_FINGER_DOWN) {
-    if (!hits(x, y)) return false;  // a touch elsewhere (the Menu button, the picture) isn't ours
+    if (!hits(x, y)) return false;  // a touch elsewhere (the picture) isn't ours
     fingers_[e.tfinger.fingerID] = at(x, y);
-    return true;
+  } else {
+    // Motion: a finger that started on a control follows to whatever it is on now. The app's own
+    // buttons are taps: sliding onto them doesn't press them.
+    auto it = fingers_.find(e.tfinger.fingerID);
+    if (it == fingers_.end()) return false;
+    it->second = (at(x, y) & ~kAppBits) | (it->second & kAppBits);
   }
-  // Motion: a finger that started on a control follows to whatever it is on now.
-  auto it = fingers_.find(e.tfinger.fingerID);
-  if (it == fingers_.end()) return false;
-  it->second = at(x, y);
+  uint32_t now = buttons();
+  for (const auto& [id, b] : fingers_) now |= b & kAppBits;
+  presses_ |= now & ~before;
   return true;
 }
 
 void TouchControls::release_all() { fingers_.clear(); }
 
+std::vector<TouchControls::Placed> TouchControls::placed() const {
+  std::vector<Placed> out;
+  for (const Button& b : buttons_) out.push_back({b.bit, b.x, b.y, b.w, b.h});
+  return out;
+}
+
 uint32_t TouchControls::buttons() const {
   uint32_t bits = 0;
   for (const auto& [id, b] : fingers_) bits |= b;
-  return bits;
+  return bits & ~kAppBits;
 }
 
-void TouchControls::draw(Ui& ui) const {
-  const uint32_t held = buttons();
-  const Color base = rgb(0xFFFFFF, 0.13f), pressed = rgb(0xFFFFFF, 0.32f), edge = rgb(0xFFFFFF, 0.35f),
-              label = rgb(0xFFFFFF, 0.75f);
+uint32_t TouchControls::take_presses() {
+  const uint32_t p = presses_;
+  presses_ = 0;
+  return p;
+}
+
+void TouchControls::draw(Ui& ui, float opacity) const {
+  uint32_t held = buttons();
+  for (const auto& [id, b] : fingers_) held |= b & kAppBits;
+  const float o = std::clamp(opacity, 0.15f, 1.0f);
+  const Color base = rgb(0xFFFFFF, 0.16f * o), pressed = rgb(0xFFFFFF, 0.40f * o), edge = rgb(0xFFFFFF, 0.42f * o),
+              label = rgb(0xFFFFFF, 0.85f * o), ring = rgb(0xFFFFFF, 0.06f * o);
+  const float dp = setup_.density;
   // The D-pad: a cross of two bars in a faint circle; the pressed arms lit.
   const float r = pad_r_, arm = r * 0.62f, thick = r * 0.6f;
-  ui.rect(pad_x_ - r, pad_y_ - r, 2 * r, 2 * r, rgb(0xFFFFFF, 0.05f), r);
+  ui.rect(pad_x_ - r, pad_y_ - r, 2 * r, 2 * r, ring, r);
   auto arm_rect = [&](float x, float y, float w, float h, int bit) {
     ui.rect(x, y, w, h, (held & (1u << bit)) ? pressed : base, thick * 0.25f);
   };
@@ -131,12 +188,21 @@ void TouchControls::draw(Ui& ui) const {
   arm_rect(pad_x_ + r * 0.95f - arm, pad_y_ - thick / 2, arm, thick, kDRight);
   ui.rect(pad_x_ - thick / 2, pad_y_ - thick / 2, thick, thick, base, 0);
   for (const Button& b : buttons_) {
-    const bool on = (held & (1u << b.bit)) != 0;
+    const bool on = (held & (1u << b.bit)) != 0 || (b.bit == kFastBit && fast_on_);
     const float radius = b.round ? b.w / 2 : b.h / 2;
-    ui.rect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h, on ? pressed : base, radius);
-    ui.outline(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h, edge, radius, std::max(1.5f, b.h * 0.03f));
-    const float size = b.round ? b.h * 0.42f : b.h * 0.42f;
-    ui.text(b.x, b.y - size * 0.62f, b.label, size, label, true, Align::Center);
+    const float x0 = b.x - b.w / 2, y0 = b.y - b.h / 2;
+    ui.rect(x0, y0, b.w, b.h, on ? (b.bit == kFastBit ? rgb(0xE8262E, 0.55f * o) : pressed) : base, radius);
+    ui.outline(x0, y0, b.w, b.h, edge, radius, std::max(1.5f, 1.2f * dp));
+    if (b.bit == kMenuBit) {
+      // Three bars: the menu.
+      const float bw = b.h * 0.5f, bh = std::max(2.0f, b.h * 0.07f);
+      for (int i = -1; i <= 1; ++i) ui.rect(b.x - bw / 2, b.y + static_cast<float>(i) * b.h * 0.17f - bh / 2, bw, bh, label, bh / 2);
+    } else if (b.bit == kFastBit) {
+      ui.text(b.x, b.y - b.h * 0.36f, "\xC2\xBB", b.h * 0.6f, label, true, Align::Center);  // »
+    } else {
+      const float size = b.round ? b.h * 0.42f : b.h * 0.40f;
+      ui.text(b.x, b.y - size * 0.62f, b.label, size, label, true, Align::Center);
+    }
   }
 }
 

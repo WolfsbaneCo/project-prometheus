@@ -38,6 +38,7 @@ set(P64_APP_SOURCES
   src/cloudflare.cpp
   src/app_backup.cpp
   src/app_online.cpp
+  src/app_phone.cpp
   src/backup.cpp
   src/resume.cpp
   src/google.cpp

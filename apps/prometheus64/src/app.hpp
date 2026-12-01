@@ -10,6 +10,7 @@
 #include <mutex>
 #include <thread>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -72,7 +73,7 @@ class App {
 
  private:
   enum class Screen { Home, Playing };
-  enum class Overlay { None, Menu, Seating, Help, Controls, Online, Backup };
+  enum class Overlay { None, Menu, Seating, Help, Controls, Online, Backup, Settings };
   enum class OnlinePage { Main, Setup, Join, Lobby, Link, Events, Stats };
   enum class TextField { None, Name, Token, Code };
   struct Toast {
@@ -198,6 +199,50 @@ class App {
   bool backup_auto() const;
   bool backup_states() const;
   void draw_toasts();
+
+  // The phone interface (app_phone.cpp): the Android app's own layouts, sized in dp (Android's
+  // density-independent pixels) so they read and tap as other Android apps do; the computer app keeps
+  // its own. P64_PHONE=1 shows it on a computer (P64_DENSITY sets the pixels per dp, 2.75 if unset).
+  struct PhoneRow {
+    enum Kind { Header, Action, Choice, Toggle, Field, Note, Button, Custom };
+    Kind kind = Action;
+    std::string label, value;
+    int id = 0;
+    bool on = false;       // a Toggle's state
+    bool enabled = true;
+    bool accent = false;   // a Button: the main one (red); a Note: a warning (yellow)
+    bool chevron = false;  // an Action that opens a page
+    int field = 0;         // a Field: its TextField (`on`: the text is hidden, as a key is)
+    std::string hint;      // a Field: shown while it's empty
+    int id_dec = -1, id_inc = -1;  // a Choice whose arrows are actions of their own (otherwise: id with -1, +1)
+    float height = 0;      // a Custom row: its height in dp
+    std::function<void(float x, float y, float w)> draw;  // a Custom row's drawing
+  };
+  enum class PhoneCtx { Menu, Online, Backup, Settings, Help };
+  float dp(float v) const { return v * density_; }
+  bool upright() const { return phone_ui_ && out_h_ > out_w_; }
+  void update_phone_metrics();
+  // The picture's place on the screen during a game (pixels, top-left origin).
+  TouchControls::Area game_area() const;
+  // The library's Add button: in the top bar when the phone is sideways (with games to show).
+  bool home_bar_add() const { return out_w_ > out_h_ && !games_.empty(); }
+  void phone_page(PhoneCtx ctx, const std::string& title, const std::string& subtitle, std::vector<PhoneRow> rows,
+                  bool close_icon = false);
+  void phone_activate(std::size_t row, int dir);
+  void phone_back();
+  void draw_phone_home();
+  void nav_icon(int which, float cx, float cy, Color c);
+  void draw_phone_menu();
+  void draw_phone_online();
+  void draw_phone_backup();
+  void draw_phone_settings();
+  void draw_phone_help();
+  void draw_phone_toasts();
+  void handle_phone_pointer(const SDL_Event& e);
+  void open_settings();
+  void apply_orientation();
+  float touch_scale() const;
+  float touch_opacity() const;
   void draw_players_strip(float x, float y, float s);
 
   bool start_game(const Game& game);
@@ -280,6 +325,18 @@ class App {
   TouchControls touch_;
   bool touch_available_ = false, touch_used_ = false;
   bool touch_visible() const;
+  bool fast_toggle_ = false;   // Fast-forward switched on with its touch button (held: the speed key)
+  // The phone interface (app_phone.cpp).
+  bool phone_ui_ = false;
+  float density_ = 1.0f;       // pixels per dp
+  TouchControls::Area safe_;   // the screen less its notches and rounded corners, pixels
+  std::vector<PhoneRow> phone_rows_;  // the page shown, for taps
+  PhoneCtx phone_ctx_ = PhoneCtx::Menu;
+  std::string phone_page_key_;  // a new page starts at the top
+  float phone_scroll_ = 0, phone_scroll_max_ = 0;
+  bool phone_pressed_ = false, phone_dragged_ = false;
+  float press_x_ = 0, press_y_ = 0, press_scroll_ = 0;
+  Overlay settings_return_ = Overlay::None;
   Ui ui_;
   Settings settings_;
   std::filesystem::path pref_dir_, assets_dir_, library_dir_, gba_library_dir_, psp_library_dir_, gb_library_dir_;

@@ -31,4 +31,11 @@ std::string device_name();
 // (freed with SDL_free), or an empty string if nothing was picked.
 void pick_files(uint32_t event, int code, bool multiple, const std::filesystem::path& dest);
 
+// A short buzz, for a touch control pressed (the phone's vibration motor).
+void vibrate(int milliseconds);
+// Back on the library: the app goes to the background, as Android apps do (it isn't closed).
+void move_to_background();
+// 0: turns with the phone; 1: always sideways; 2: always upright.
+void set_orientation(int mode);
+
 }  // namespace p64::android
