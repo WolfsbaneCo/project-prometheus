@@ -21,7 +21,7 @@
         android:name=".PrometheusActivity"
         android:exported="true"
         android:label="Project Prometheus"
-        android:screenOrientation="sensorLandscape"
+        android:screenOrientation="fullUser"
         android:launchMode="singleInstance"
         android:preferMinimalPostProcessing="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen"

@@ -77,6 +77,30 @@ void pick_files(uint32_t event, int code, bool multiple, const std::filesystem::
   env->DeleteLocalRef(activity);
 }
 
+namespace {
+// Calls one of PrometheusActivity's static methods taking an int (or nothing, when `sig` is "()V").
+void call_activity(const char* method, const char* sig, int arg) {
+  auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+  auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+  if (!env || !activity) return;
+  jclass cls = env->GetObjectClass(activity);
+  if (jmethodID m = env->GetStaticMethodID(cls, method, sig)) {
+    if (sig[1] == ')') {
+      env->CallStaticVoidMethod(cls, m);
+    } else {
+      env->CallStaticVoidMethod(cls, m, static_cast<jint>(arg));
+    }
+  }
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  env->DeleteLocalRef(cls);
+  env->DeleteLocalRef(activity);
+}
+}  // namespace
+
+void vibrate(int milliseconds) { call_activity("vibrate", "(I)V", milliseconds); }
+void move_to_background() { call_activity("moveToBackground", "()V", 0); }
+void set_orientation(int mode) { call_activity("setOrientationMode", "(I)V", mode); }
+
 }  // namespace p64::android
 
 // Called by PrometheusActivity (Java) once the picked files are copied: hands them to the app's main

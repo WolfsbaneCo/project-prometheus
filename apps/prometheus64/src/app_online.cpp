@@ -1659,3 +1659,276 @@ void App::draw_stats(float x, float y, float inner, float s) {
 }
 
 }  // namespace p64
+
+// ---------------------------------------------------------------------------------------------
+// The phone interface's Play online pages (app_phone.cpp): the same pages and actions as above, as
+// rows.
+
+namespace p64 {
+
+void App::draw_phone_online() {
+  using Row = PhoneRow;
+  std::vector<Row> rows;
+  auto add = [&](Row::Kind kind, const std::string& label, int id = 0, const std::string& value = {}) -> Row& {
+    Row r;
+    r.kind = kind;
+    r.label = label;
+    r.id = id;
+    r.value = value;
+    rows.push_back(r);
+    return rows.back();
+  };
+  auto note = [&](const std::string& text, bool warn = false) { add(Row::Note, text).accent = warn; };
+  auto header = [&](const std::string& text) { add(Row::Header, text); };
+  auto online_note = [&] {
+    if (!online_note_.empty()) note(online_note_, true);
+  };
+  std::string title = "Play online", subtitle;
+
+  if (online_page_ == OnlinePage::Main) {
+    const bool keyed = has_group_key();
+    subtitle = keyed ? (group_name_.empty() ? std::string("In a group") : "Group: " + group_name_) : std::string();
+    Row& name = add(Row::Field, "Your name");
+    name.field = static_cast<int>(TextField::Name);
+    name.value = name_input_;
+    name.hint = "Your name";
+    if (keyed && link_game()) {
+      const Game& g = *link_game();
+      header("Link " + g.title);
+      add(Row::Button, "Host a link", kObLinkHost).accent = true;
+      add(Row::Button, "Join a link", kObJoin);
+      note(g.system == System::GB
+               ? "Each of you plays your own game. A Game Boy cable waits for every byte to go both ways, so far apart a trade takes minutes."
+               : "Each of you plays your own game at full speed; only the link travels. In Pokemon, go upstairs in any "
+                 "Pokemon Center to trade or battle.");
+      bool wireless = false;
+      if (pokemon_gen3(g, &wireless) && wireless) {
+        const std::string mode = link_mode(g);
+        Row& m = add(Row::Action, "Link with", kObLinkMode, mode == "wireless" ? "Wireless Adapter" : "Link cable");
+        m.enabled = !link_.active();
+        note("The cable works with every Pokemon Advance game; the Wireless Adapter is FireRed, LeafGreen and Emerald's "
+             "Union Room. Everyone in the link needs the same.");
+      }
+      if (!events_for(g).empty()) add(Row::Action, "Event gifts", kObEvents).chevron = true;
+    } else if (keyed) {
+      note("Open the game you want to link (GBA or Game Boy), then choose Link play in its menu: host a link and send "
+           "the code, or join with a friend's code.");
+    } else {
+      note("Online play happens in a private group. One person sets it up once on a free Cloudflare account and shares "
+           "the group's key file; anyone with the key file can then link with the others.");
+      add(Row::Button, "Add a key file", kObAddKey).accent = true;
+      add(Row::Button, "Set up a new group", kObSetup);
+    }
+    online_note();
+    if (keyed) {
+      header("Your group");
+      add(Row::Action, "Update the relay", kObUpdateRelay).chevron = true;
+      add(Row::Action, "Save the key file", kObSaveKey);
+      add(Row::Action, confirm_remove_key_ ? "Tap again to remove the key" : "Remove the key", kObRemoveKey);
+    }
+    phone_page(PhoneCtx::Online, title, subtitle, std::move(rows));
+    return;
+  }
+
+  if (online_page_ == OnlinePage::Join) {
+    title = link_game() ? "Join a link" : "Join a game";
+    note("Type the code your friend sent you: five letters or numbers, like K7Q2M.");
+    Row& code = add(Row::Field, "Code");
+    code.field = static_cast<int>(TextField::Code);
+    code.value = code_input_;
+    code.hint = "K7Q2M";
+    add(Row::Button, "Paste", kObPasteCode);
+    Row& go = add(Row::Button, "Join", kObJoinGo);
+    go.accent = true;
+    go.enabled = !code_input_.empty();
+    online_note();
+    phone_page(PhoneCtx::Online, title, subtitle, std::move(rows));
+    return;
+  }
+
+  if (online_page_ == OnlinePage::Link) {
+    title = "Link";
+    const auto lp = link_.phase();
+    if (lp != Link::Phase::Open && lp != Link::Phase::Reconnecting) {
+      note(lp == Link::Phase::Connecting ? link_.status() : "The link has ended.");
+      online_note();
+      phone_page(PhoneCtx::Online, title, subtitle, std::move(rows));
+      return;
+    }
+    subtitle = link_.is_host() ? "Your link" : "Linked";
+    if (link_.is_host()) {
+      Row& code = add(Row::Custom, "");
+      code.height = 92;
+      const std::string c = link_.code();
+      code.draw = [this, c](float x, float y, float w) {
+        ui_.rect(x, y, w, dp(92), kTile, dp(16));
+        ui_.text(x + dp(16), y + dp(12), "Link code", dp(13), kDim);
+        ui_.text(x + dp(16), y + dp(34), c, dp(36), kText, true);
+      };
+      add(Row::Button, "Copy the code", kObCopyLinkCode);
+      note("Send the code to your friends. With your group's key file, they choose Link play, then Join a link, in their "
+           "game's menu.");
+    }
+    header("Linked");
+    auto mode_name = [](const std::string& m) {
+      return m == "wireless" ? std::string("Wireless Adapter") : m == "cable" ? std::string("link cable") : std::string("link");
+    };
+    auto person = [&](const std::string& who, const std::string& what) {
+      Row& r = add(Row::Custom, "");
+      r.height = 60;
+      r.draw = [this, who, what](float x, float y, float w) {
+        ui_.rect(x, y, w, dp(60), kTile.with_alpha(0.7f), dp(14));
+        ui_.text(x + dp(16), y + dp(10), ui_.fit(who, dp(16), w - dp(32), true), dp(16), kText, true);
+        ui_.text(x + dp(16), y + dp(34), ui_.fit(what, dp(13), w - dp(32)), dp(13), kDim);
+      };
+    };
+    person((name_input_.empty() ? default_name() : name_input_) + "  (you)",
+           (game_ ? game_->title : std::string()) + "  -  " + mode_name(link_.mode()));
+    for (const auto& [id, p] : link_.peers()) {
+      person(p.name, p.away ? "Connection dropped: waiting for it to come back..."
+                     : p.game.empty() ? "Connecting..." : p.game + "  -  " + mode_name(p.mode));
+    }
+    if (lp == Link::Phase::Reconnecting) {
+      note("The connection dropped. Reconnecting: the game carries on when it's back.", true);
+    } else if (link_.peers().empty() && link_.is_host()) {
+      note("Waiting for a friend to join...");
+    }
+    online_note();
+    add(Row::Button, "Back to the game", kObDone).accent = true;
+    add(Row::Button, "End the link", kObLinkEnd);
+    phone_page(PhoneCtx::Online, title, subtitle, std::move(rows));
+    return;
+  }
+
+  if (online_page_ == OnlinePage::Events) {
+    title = "Event gifts";
+    const Game* g = link_game();
+    const std::vector<EventGift> gifts = g ? events_for(*g) : std::vector<EventGift>{};
+    note("Gifts from Pokemon's old events, received the way players did: your game's own Mystery Gift (Ruby and "
+         "Sapphire: Mystery Events), from a distribution machine the app plays. Save in the game first.");
+    const auto erows = event_rows(gifts);
+    for (std::size_t r = 0; r < erows.size(); ++r) {
+      const std::vector<std::size_t>& row = erows[r];
+      std::size_t pick = row[0];
+      if (row.size() > 1) {
+        const auto it = event_choice_.find(gifts[row[0]].group);
+        pick = row[static_cast<std::size_t>(std::clamp(it == event_choice_.end() ? 0 : it->second, 0, static_cast<int>(row.size()) - 1))];
+      }
+      for (std::size_t i : row) {
+        if (gifts[i].key == event_key_) pick = i;
+      }
+      const EventGift& e = gifts[pick];
+      const bool open = e.key == event_key_;
+      if (row.size() > 1 && !open) {
+        Row& c = add(Row::Choice, e.name, kObEventFirst + static_cast<int>(pick), e.choice);
+        c.id_dec = kObEventFirst + kObEventPrev + static_cast<int>(r);
+        c.id_inc = kObEventFirst + kObEventNext + static_cast<int>(r);
+        c.enabled = !link_.active();
+      }
+      Row& a = add(Row::Action, open ? "Close: " + e.name : "Open: " + e.name, open ? kObEventClose : kObEventFirst + static_cast<int>(pick),
+                   e.where);
+      a.enabled = open || !link_.active();
+    }
+    if (!event_key_.empty()) note("Event open: " + event_station_status(), true);
+    note("Then in the game: Mystery Gift (or Mystery Events), and pick it up. The README's guide has every step for each gift.");
+    online_note();
+    phone_page(PhoneCtx::Online, title, subtitle, std::move(rows));
+    return;
+  }
+
+  if (online_page_ == OnlinePage::Stats) {
+    title = "Pok\xC3\xA9mon stats";
+    const std::vector<OwnedPokemon> party = stats_party();
+    if (party.empty()) {
+      note("No Pok\xC3\xA9mon to show yet: continue your saved game, then open this page again.");
+      phone_page(PhoneCtx::Online, title, subtitle, std::move(rows));
+      return;
+    }
+    stats_pick_ = std::clamp(stats_pick_, 0, static_cast<int>(party.size()) - 1);
+    const int n = static_cast<int>(party.size());
+    const OwnedPokemon m = party[static_cast<std::size_t>(stats_pick_)];
+    Row& pick = add(Row::Choice, "Party", kObStatsFirst + (stats_pick_ + 1) % n, m.species);
+    pick.id_dec = kObStatsFirst + (stats_pick_ + n - 1) % n;
+    pick.id_inc = kObStatsFirst + (stats_pick_ + 1) % n;
+    Row& card = add(Row::Custom, "");
+    card.height = 40 + 30 + 6 * 34 + 44;
+    card.draw = [this, m](float x, float y, float w) {
+      ui_.rect(x, y, w, dp(40 + 30 + 6 * 34 + 44), kTile, dp(16));
+      std::string head = m.species, upper = m.species;
+      for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      if (!m.nickname.empty() && m.nickname != upper) head = m.nickname + "  (" + m.species + ")";
+      ui_.text(x + dp(16), y + dp(12), ui_.fit(head, dp(18), w - dp(32), true), dp(18), kText, true);
+      ui_.text(x + dp(16), y + dp(40), "Lv. " + std::to_string(m.level) + "   \xC2\xB7   " + m.nature + " nature", dp(13), kDim);
+      static const char* const kStat[6] = {"HP", "Attack", "Defense", "Sp. Atk", "Sp. Def", "Speed"};
+      const float lx = x + dp(16), bar_x = x + dp(100), bar_w = w - dp(100) - dp(96), bar_h = dp(8);
+      const Color kTrack = rgb(0x0E0E10), kUp = rgb(0xF2C12E), kDown = rgb(0x6FA8FF);
+      float sy = y + dp(72);
+      for (int i = 0; i < 6; ++i) {
+        const bool up = i == m.nature_up, down = i == m.nature_down;
+        ui_.text(lx, sy, std::string(kStat[i]) + (up ? " +" : down ? " -" : ""), dp(14), up ? kUp : down ? kDown : kText, up || down);
+        ui_.rect(bar_x, sy + dp(6), bar_w, bar_h, kTrack, bar_h / 2);
+        const float fill = bar_w * static_cast<float>(m.evs[static_cast<std::size_t>(i)]) / 255.0f;
+        if (fill > 0) ui_.rect(bar_x, sy + dp(6), std::max(fill, bar_h), bar_h, kRed, bar_h / 2);
+        ui_.text(bar_x + bar_w + dp(40), sy, std::to_string(m.evs[static_cast<std::size_t>(i)]), dp(14), kText, true, Align::Right);
+        ui_.text(x + w - dp(16), sy + dp(1), "IV " + std::to_string(m.ivs[static_cast<std::size_t>(i)]), dp(12), kFaint, false, Align::Right);
+        sy += dp(34);
+      }
+      ui_.text(lx, sy + dp(6), "Total EVs", dp(14), kText, true);
+      ui_.text(bar_x + bar_w + dp(40), sy + dp(6), std::to_string(m.ev_total()) + " / " + std::to_string(kMaxEvTotal), dp(14), kText, true,
+               Align::Right);
+    };
+    note("Effort values (EVs): the points a Pok\xC3\xA9mon earns from battles and vitamins, up to 252 in a stat and 510 "
+         "in all. Individual values (IVs) are fixed when you meet it.");
+    phone_page(PhoneCtx::Online, title, subtitle, std::move(rows));
+    return;
+  }
+
+  if (online_page_ == OnlinePage::Setup) {
+    title = setup_update_ ? "Update the relay" : "Start a new group";
+    note(setup_update_ ? "For whoever set the group up: this puts the newest relay on your Cloudflare account. The group's "
+                         "key stays the same, so nobody needs a new key file."
+                       : "Online play goes through a small relay on your own free Cloudflare account. You do this once, "
+                         "then share the group's key file with your friends.");
+    if (!setup_update_) {
+      header("1.  A Cloudflare account");
+      add(Row::Action, "Make a free account", kObSignup).chevron = true;
+    }
+    header(setup_update_ ? "1.  A key for Project Prometheus" : "2.  A key for Project Prometheus");
+    note("On the page that opens: scroll down, Continue to summary, Create Token, then Copy.");
+    add(Row::Action, "Open the key page", kObTokenPage).chevron = true;
+    header(setup_update_ ? "2.  Paste the key here" : "3.  Paste the key here");
+    Row& token = add(Row::Field, "Cloudflare key (used once, never saved)");
+    token.field = static_cast<int>(TextField::Token);
+    token.value = token_input_;
+    token.on = true;
+    token.hint = "Paste your key";
+    add(Row::Button, "Paste", kObPasteToken);
+    Row& go = add(Row::Button, setup_update_ ? "Update" : "Set up", kObInstall);
+    go.accent = true;
+    go.enabled = !setup_running_ && !token_input_.empty();
+    std::string progress;
+    cloudflare::Result result;
+    {
+      std::lock_guard<std::mutex> lock(setup_mutex_);
+      progress = setup_progress_;
+      result = setup_result_;
+    }
+    if (setup_running_) {
+      note(progress);
+    } else if (!result.message.empty()) {
+      note((result.ok ? "Done! " : "") + result.message, !result.ok);
+      if (!result.fix_url.empty()) add(Row::Action, "Open the fix page", kObFixPage).chevron = true;
+    }
+    online_note();
+    phone_page(PhoneCtx::Online, title, subtitle, std::move(rows));
+    return;
+  }
+
+  // An N64 online game's lobby (not on phones yet): what is happening, and leaving.
+  title = net_.is_host() ? "Your online game" : "Online game";
+  note(net_.status().empty() ? online_note_ : net_.status());
+  add(Row::Button, net_.is_host() ? "Stop hosting" : "Leave", kObLeave);
+  phone_page(PhoneCtx::Online, title, subtitle, std::move(rows));
+}
+
+}  // namespace p64

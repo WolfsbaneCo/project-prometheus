@@ -65,6 +65,40 @@ public class PrometheusActivity extends SDLActivity {
     super.onConfigurationChanged(config);
   }
 
+  /** A short buzz for a touch control (the app's touch-control vibration). */
+  public static void vibrate(int milliseconds) {
+    Activity activity = (Activity) getContext();
+    if (activity == null) return;
+    try {
+      android.os.Vibrator v;
+      if (android.os.Build.VERSION.SDK_INT >= 31) {
+        android.os.VibratorManager vm = (android.os.VibratorManager) activity.getSystemService(VIBRATOR_MANAGER_SERVICE);
+        v = vm.getDefaultVibrator();
+      } else {
+        v = (android.os.Vibrator) activity.getSystemService(VIBRATOR_SERVICE);
+      }
+      if (v == null || !v.hasVibrator()) return;
+      v.vibrate(android.os.VibrationEffect.createOneShot(milliseconds, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+    } catch (Exception ignored) {
+    }
+  }
+
+  /** Back on the library: to the background, as other apps do. */
+  public static void moveToBackground() {
+    final Activity activity = (Activity) getContext();
+    if (activity != null) activity.runOnUiThread(() -> activity.moveTaskToBack(true));
+  }
+
+  /** 0: turns with the phone (if the phone's rotation lock allows); 1: sideways; 2: upright. */
+  public static void setOrientationMode(final int mode) {
+    final Activity activity = (Activity) getContext();
+    if (activity == null) return;
+    activity.runOnUiThread(() -> activity.setRequestedOrientation(
+        mode == 1 ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        : mode == 2 ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER));
+  }
+
   /** Opens the picker; the files picked are copied into {@code dest} and reported back. */
   public static void pickFiles(final int code, final boolean multiple, final String dest) {
     final Activity activity = (Activity) getContext();

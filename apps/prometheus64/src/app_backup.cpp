@@ -456,3 +456,93 @@ void App::backup_action(int action) {
 }
 
 }  // namespace p64
+
+// ---------------------------------------------------------------------------------------------
+// The phone interface's Back up page (app_phone.cpp): the same states and actions as above, as rows.
+
+namespace p64 {
+
+void App::draw_phone_backup() {
+  using Row = PhoneRow;
+  std::vector<Row> rows;
+  auto add = [&](Row::Kind kind, const std::string& label, int id = 0, const std::string& value = {}) -> Row& {
+    Row r;
+    r.kind = kind;
+    r.label = label;
+    r.id = id;
+    r.value = value;
+    rows.push_back(r);
+    return rows.back();
+  };
+  auto note = [&](const std::string& text, bool warn = false) { add(Row::Note, text).accent = warn; };
+  const std::string title = "Back up to Google Drive";
+  if (!google::configured()) {
+    note("Google Drive backup isn't switched on in this copy of Project Prometheus yet. Your saves stay safe on this "
+         "phone until then.");
+    phone_page(PhoneCtx::Backup, title, "", std::move(rows));
+    return;
+  }
+  const Backup::State state = backup_.state();
+  const std::string problem = backup_.problem();
+  if (state == Backup::State::SigningIn) {
+    note("Finish signing in in your browser: choose the Google account for your saves and allow access to the files "
+         "Project Prometheus makes. Then come back here.");
+    note("Project Prometheus only sees its own Memories folder, nothing else in your Drive.");
+    add(Row::Button, "Cancel", kBbCancel);
+    phone_page(PhoneCtx::Backup, title, "", std::move(rows));
+    return;
+  }
+  if (!backup_.connected()) {
+    note("Your saves go to Memories > GBA and > GB in your Google Drive, by themselves: when you leave a game, and every "
+         "hour. Only saves go up, never games.");
+    note("Connect the same Google account in Project Prometheus on your PC: then your saves, and where you stopped in each "
+         "game, go between the phone and the PC.");
+    add(Row::Button, "Connect Google Drive", kBbConnect).accent = true;
+    if (!problem.empty()) note(problem, true);
+    phone_page(PhoneCtx::Backup, title, "", std::move(rows));
+    return;
+  }
+  const std::string account = backup_.account();
+  std::string status;
+  if (state == Backup::State::Working) {
+    status = backup_.progress().empty() ? "Backing up..." : backup_.progress();
+  } else if (backup_.last_sync() > 0) {
+    status = "Backed up " + ago(backup_.last_sync());
+  }
+  Row& who = add(Row::Custom, "");
+  who.height = 72;
+  who.draw = [this, account, status](float x, float y, float w) {
+    ui_.rect(x, y, w, dp(72), kTile, dp(16));
+    ui_.text(x + dp(16), y + dp(14), ui_.fit(account.empty() ? "Connected" : account, dp(16), w - dp(32), true), dp(16), kText, true);
+    ui_.text(x + dp(16), y + dp(42), ui_.fit(status.empty() ? "Connected to Google Drive" : status, dp(13), w - dp(32)), dp(13),
+             status.rfind("Backed up", 0) == 0 ? rgb(0x2FB45A) : kDim);
+  };
+  if (state != Backup::State::Working && !problem.empty()) {
+    note(problem, true);
+    if (backup_.signed_out()) add(Row::Button, "Connect again", kBbConnect).accent = true;
+    if (backup_.drive_full()) add(Row::Button, "Open Drive storage", kBbStorage);
+  }
+  // Saves changed on two devices since they last agreed: the player picks; both stay in history.
+  const auto conflicts = backup_.conflicts();
+  for (std::size_t i = 0; i < conflicts.size() && i < 3; ++i) {
+    const auto& c = conflicts[i];
+    add(Row::Header, game_title(c.game) + ": saved on two devices");
+    note("This phone: " + local_time(c.here_saved) + ".  " + (c.there_device.empty() ? std::string("The other device") : c.there_device) +
+         ": " + local_time(c.there_saved) + ". Whichever you pick, the other save stays in history.");
+    add(Row::Button, "Keep this phone's", kBbKeepHere + static_cast<int>(i));
+    add(Row::Button, "Use " + (c.there_device.empty() ? std::string("the other device") : c.there_device) + "'s",
+        kBbUseThere + static_cast<int>(i));
+  }
+  if (state != Backup::State::Working) add(Row::Button, "Back up now", kBbNow).accent = true;
+  add(Row::Header, "Options");
+  Row& autob = add(Row::Toggle, "Back up by itself", kBbAuto);
+  autob.on = backup_auto();
+  Row& st = add(Row::Toggle, "Include save state slots", kBbStates);
+  st.on = backup_states();
+  note("Save state slots stay with the device that made them; where you stopped in a game goes between devices anyway.");
+  if (!backup_.root_id().empty()) add(Row::Action, "Open in Google Drive", kBbOpenDrive).chevron = true;
+  add(Row::Action, confirm_disconnect_ ? "Tap again to disconnect" : "Disconnect", kBbDisconnect);
+  phone_page(PhoneCtx::Backup, title, "", std::move(rows));
+}
+
+}  // namespace p64
