@@ -89,7 +89,13 @@ float App::touch_opacity() const { return kOpacity[std::clamp(settings_.get_int(
 
 void App::apply_orientation() {
 #ifdef __ANDROID__
-  android::set_orientation(std::clamp(settings_.get_int("orientation", 0), 0, 2));
+  // SDL asks Android for an orientation again whenever the window changes, from its hint: the hint
+  // says the same, so the player's choice holds.
+  static const char* const kAllowed[] = {"LandscapeLeft LandscapeRight Portrait PortraitUpsideDown", "LandscapeLeft LandscapeRight",
+                                         "Portrait PortraitUpsideDown"};
+  const int mode = std::clamp(settings_.get_int("orientation", 0), 0, 2);
+  SDL_SetHint(SDL_HINT_ORIENTATIONS, kAllowed[mode]);
+  android::set_orientation(mode);
 #endif
 }
 
