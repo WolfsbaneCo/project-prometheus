@@ -17,18 +17,18 @@ The **mouse** works everywhere: click a game to pick it and double-click to play
 
 | Key | What it does |
 |---|---|
-| Esc, right-click, or Back/Guide on a controller | The menu: save states, picture and sound, players, controls, link play (below) |
+| Backspace, right-click, or Back/Guide on a controller | The menu: save states, picture and sound, players, controls, link play (below) |
 | C (in the library) | Controls: change any key or controller button |
 | N (in the library) | Play online with friends in your group |
 | F5 / F7 | Save state / load state (in the slot shown next to them in the menu). For GBA and Game Boy games a save state also keeps the game's own save, so loading it puts both back exactly as they were |
 | F8 / F9 | Volume down / up |
 | F10 | Who's playing: seat controllers and keyboards for up to 4 players |
-| F11 or Alt+Enter | Fullscreen |
+| Esc (or F11, Alt+Enter) | Fullscreen on and off |
 | F12 | Screenshot |
 | Ctrl+R | Reset the game |
 | F1 | All controls and shortcuts |
 
-**The menu (Esc) during a game**, in groups:
+**The menu (Backspace) during a game**, in groups:
 
 | | |
 |---|---|
@@ -40,7 +40,7 @@ The **mouse** works everywhere: click a game to pick it and double-click to play
 | **Game extras** › | Only in games that have some (the Pokémon games): the stats page, event gifts and daily hints, whichever the game has |
 | **Reset game**, **Quit to library** | |
 
-Rows with › open a page of their own; Esc (or **Back**) comes back. Each row shows its shortcut, and the shortcuts work while the menu is open too.
+Rows with › open a page of their own; Backspace (or **Back**) comes back. Each row shows its shortcut, and the shortcuts work while the menu is open too.
 
 **Keyboard (one player), by default:** arrows move, X = A, C = B, Z = Z, Enter = Start, A/S = L/R, I/J/K/L = C buttons, T/F/G/H = D-pad, Shift = walk. Two players can share one keyboard: the left half (WASD) and the right half (arrows) each become a controller from "Who's playing".
 
@@ -81,7 +81,7 @@ Each computer runs the game itself and only controller presses travel, so everyo
 
 GBA games don't play in lockstep like N64 games: each player plays their own game on their own computer at full speed, and only what goes over the link cable travels. Nothing waits on the network except the link itself, so the game never slows down or stutters for anyone.
 
-- **Hosting a link:** in a running GBA game, open the menu (Esc) and choose **Link play**, then **Online: host a link**. (Or, in the library, pick the game, press **N**, then **Host a link**.) You get a link code like `K7Q2M`; send it to your friend. Usually the game carries on as it is; if it has to restart to switch its link port (after an event, or after changing cable / wireless), the menu says so first, so save before.
+- **Hosting a link:** in a running GBA game, open the menu (Backspace) and choose **Link play**, then **Online: host a link**. (Or, in the library, pick the game, press **N**, then **Host a link**.) You get a link code like `K7Q2M`; send it to your friend. Usually the game carries on as it is; if it has to restart to switch its link port (after an event, or after changing cable / wireless), the menu says so first, so save before.
 - **Joining:** your friend, in their own running GBA game, chooses **Link play**, then **Online: join a link**, and types the code (or presses N in the library, then **Join a link**).
 - **A slow or unsteady connection** (a VPN, a busy line, the other side of the world) is fine: each game waits for the other when the connection stalls, as two consoles on a cable would, so the picture freezes for a moment ("Waiting for the other player's connection...") and both carry on together. Before 0.2.10 a stall of a couple of seconds could break the link ("Communication error").
 - **If it doesn't work,** each computer keeps a log of what happened: `prometheus.log` in `%APPDATA%\Project Prometheus\Prometheus 64` (press Win + R and paste `%APPDATA%\Project Prometheus\Prometheus 64\prometheus.log` to open it), with the run before as `prometheus-previous.log`. While a game is linked it records every layer of the link: the relay connection, each player's app and game, both games' cable states (starting, handshake, connected), the game's own link state, queues and errors ("Communication error" included), what it showed you, and every 5 seconds the frame rate, how far apart the two games are, the messages each way and the time to the other player and back. Every line has the time in UTC, so the two players' logs line up. It holds no keys and no saves; send both players' logs from the same attempt, with what you saw.
@@ -165,7 +165,7 @@ And for every game: **two of your games linked on one computer** to trade betwee
 **Receiving a gift.**
 
 1. **Save your game first.** Opening an event restarts the game, and anything unsaved is lost.
-2. In Project Prometheus, press **Esc** (or right-click) for the menu, then **Event gifts**. (From the library: pick the game, press **N**, then **Event gifts**.)
+2. In Project Prometheus, press **Backspace** (or right-click) for the menu, then **Event gifts**. (From the library: pick the game, press **N**, then **Event gifts**.)
 3. Choose the gift and press **Open event**. For a gift with choices (the Altering Cave's Pokémon, the Visiting Trainer), pick with **‹ ›** first. The game restarts at its title screen with the Wireless Adapter plugged in, and a banner at the top says what to do.
 4. In the game: **MYSTERY GIFT**, then **WONDER CARDS**, then **WIRELESS COMMUNICATION**. The game finds the "event", connects, receives the **Wonder Card** and saves it. The app tells you where to collect the gift.
    - If you already hold another Wonder Card, the game asks whether to throw it away; if its gift wasn't collected yet, it warns you first.
@@ -202,7 +202,7 @@ Ruby and Sapphire have no Mystery Gift. Their events came from Nintendo e-Reader
 **Loading an event** (the same for all six).
 
 1. **Save your game first.**
-2. In Project Prometheus: **Esc**, **Event gifts**, choose the event and press **Open event**. (For a Battle e-Card, pick the trainer and level with **‹ ›** first.) The game restarts at its title screen, connected by link cable to the app's e-Reader.
+2. In Project Prometheus: **Backspace**, **Event gifts**, choose the event and press **Open event**. (For a Battle e-Card, pick the trainer and level with **‹ ›** first.) The game restarts at its title screen, connected by link cable to the app's e-Reader.
 3. In the game: **MYSTERY EVENTS**. When it says **"Press the A Button to load event"**, press **A**. The game loads the event ("Don't remove the Game Link cable"), shows what you received and saves. Press A: the game restarts.
 
 **Then, for each event:**
@@ -244,11 +244,11 @@ Project Prometheus reads your running game the way a guide would and tells you, 
 - *"Mirage Island could be out today: [your Pokémon], in your PC ([box]), brings it out."* The game only looks at your party, but a matching Pokémon sitting in a PC box counts as soon as you move it into your party: the hint names the box, so you can fetch it and sail the same day.
 - *"Lucky day at the Lottery Corner: today's number matches N digits of [your Pokémon]'s ID. Draw a ticket at the Lilycove Department Store to win a [prize]."* (2 digits: PP Up; 3: Exp. Share; 4: Max Revive; 5: Master Ball.) Your party and every PC box count. Once you've drawn today's ticket, it stays quiet.
 
-It never changes the odds or your game, and says nothing on ordinary days. Because the game's clock follows your computer's real clock, the daily numbers change every real day, as on a cartridge. Turn the hints off with **Daily hints** in the menu (Esc), under **Game extras**.
+It never changes the odds or your game, and says nothing on ordinary days. Because the game's clock follows your computer's real clock, the daily numbers change every real day, as on a cartridge. Turn the hints off with **Daily hints** in the menu (Backspace), under **Game extras**.
 
 #### Pokémon stats: your party's EVs (Ruby, Sapphire, Emerald, FireRed, LeafGreen)
 
-The games never show a Pokémon's **effort values** (EVs), the points it earns from battles and vitamins that raise its stats: up to 252 in one stat and 510 in all. To see them, press **P** while playing (the shortcut opens the page and closes it again), or open the menu (Esc) and choose **Game extras**, then **Pokémon stats**. The shortcut is yours to choose: on the **Controls** screen (press C in the library, or Menu > Controls), click **Stats page** and press the key you want; on the **Controller** tab you can give it a gamepad button too (it has none to start with). Your party is listed on the left; pick a Pokémon (click it, or the arrow keys) to see its EVs stat by stat, with its total out of 510, how many it can still earn, its IVs (0 to 31, fixed when it was met) and its nature, with the stat the nature raises (+) and lowers (-) marked.
+The games never show a Pokémon's **effort values** (EVs), the points it earns from battles and vitamins that raise its stats: up to 252 in one stat and 510 in all. To see them, press **P** while playing (the shortcut opens the page and closes it again), or open the menu (Backspace) and choose **Game extras**, then **Pokémon stats**. The shortcut is yours to choose: on the **Controls** screen (press C in the library, or Menu > Controls), click **Stats page** and press the key you want; on the **Controller** tab you can give it a gamepad button too (it has none to start with). Your party is listed on the left; pick a Pokémon (click it, or the arrow keys) to see its EVs stat by stat, with its total out of 510, how many it can still earn, its IVs (0 to 31, fixed when it was met) and its nature, with the stat the nature raises (+) and lowers (-) marked.
 
 Nothing is shown unless you open the page. It reads your party as the game's own summary screen does, and changes nothing.
 
@@ -345,7 +345,7 @@ Press **B** in the library (or click **Back up**), then **Connect Google Drive**
 
 The same app for Android (8.0 or later, 64-bit ARM: practically every phone from the last several years), for **GBA and Game Boy games** for now. N64 and PSP games come in a later version.
 
-- **Install:** download `ProjectPrometheus-0.7.0.apk` (or the newest) from the release on your phone and open it. Android asks once to allow installing apps from your browser (or file manager): allow it for this install.
+- **Install:** download `ProjectPrometheus-0.7.1.apk` (or the newest) from the release on your phone and open it. Android asks once to allow installing apps from your browser (or file manager): allow it for this install.
 - **Your games:** in the library, **Add games** opens Android's file picker; pick your `.gba`, `.gb` and `.gbc` files (several at once, from the phone, a memory card or Google Drive). They are copied into the app's own folder, `Android/data/com.wolfsbane.prometheus/files/Games`, which a computer also sees over USB.
 - **The library:** the game you played last is at the top (**Continue playing**), your games are tiles below it (**Resume** marks the ones that carry on where you stopped), and the bar at the bottom has the app's four places: **Games**, **Play online**, **Back up**, **Settings**. Everything is a big, finger-sized target; drag to scroll, and the phone's Back goes back.
 - **Playing, either way up:** upright, the picture is at the top and the controls are below it, low down where your thumbs rest, as on a Game Boy; sideways, the picture is bigger and the controls are see-through over its sides. A D-pad that rolls between the eight directions under your thumb, A and B, L and R (GBA), Start and Select, several fingers at once. Two buttons of the app's own: **»** fast-forwards (lit while on) and the **three bars** open the menu, as does the phone's Back. Messages appear where they cover neither the picture nor a control. A Bluetooth or USB controller works too: once you press a button on it the touch controls step aside, and come back at your next touch.
