@@ -20,7 +20,7 @@ The Android app is the computer app's own code, not a second program. SDL (which
 | HTTPS | Windows' own TLS / OpenSSL | Mbed TLS, with Mozilla's certificates carried in the app (Android has no certificate file curl can read) |
 | Controls | keyboard, controllers | touch controls (`touch.cpp`), controllers |
 | Screens | the TV-style library and menus | the phone layout (`app_phone.cpp`, below): sizes in dp, lists of rows, a bottom bar |
-| Back | Esc | Android's Back, trapped so it opens the menu |
+| Back | Backspace (Esc switches fullscreen) | Android's Back, trapped so it opens the menu |
 | Going away | closing the window | Android may close an app in the background at any time: the game's save, its resume point and the settings are written when it goes to the background, and the resume point goes up to Drive straight away |
 | Device name for Drive | the computer's name | the phone's maker and model |
 

@@ -752,7 +752,7 @@ bool App::start_game(const Game& game) {
   slow_told_ = false;
   settings_.set("last_game", utf8(game.path));
   if (!online_game_) {
-    toast(game.title + (touch_available_ ? "  -  the three bars, or Back, open the menu" : "  -  Esc, right-click or Back on a controller opens the menu"), 5);
+    toast(game.title + (touch_available_ ? "  -  the three bars, or Back, open the menu" : "  -  Backspace, right-click or Back on a controller opens the menu"), 5);
   }
   if (input_.keyboard_shared()) toast("Two players share the keyboard: gamepads work better", 5);
   return true;
@@ -1662,11 +1662,11 @@ void App::handle(const SDL_Event& e) {
     return;
   }
   if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.scancode == SDL_SCANCODE_AC_BACK) {
-    // Android's Back: what Esc does (the menu, or back a step).
-    SDL_Event esc = e;
-    esc.key.scancode = SDL_SCANCODE_ESCAPE;
-    esc.key.key = SDLK_ESCAPE;
-    handle(esc);
+    // Android's Back: what Backspace does (the menu, or back a step).
+    SDL_Event back = e;
+    back.key.scancode = SDL_SCANCODE_BACKSPACE;
+    back.key.key = SDLK_BACKSPACE;
+    handle(back);
     return;
   }
   if (touch_available_) {
@@ -1789,7 +1789,7 @@ void App::handle(const SDL_Event& e) {
   } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
              (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)) {
     ui_action(kMenu);
-  } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) {
+  } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_BACKSPACE) {
     ui_action(kMenu);
   }
 }
@@ -1798,6 +1798,10 @@ bool App::handle_hotkey(const SDL_Event& e) {
   if (e.type != SDL_EVENT_KEY_DOWN || e.key.repeat) return false;
   const bool alt = (e.key.mod & SDL_KMOD_ALT) != 0, ctrl = (e.key.mod & SDL_KMOD_CTRL) != 0;
   switch (e.key.scancode) {
+    case SDL_SCANCODE_ESCAPE:  // Esc switches between fullscreen and a window, as F11 does
+      if (phone_ui_) return false;
+      set_fullscreen(!fullscreen_);
+      return true;
     case SDL_SCANCODE_F11:
       set_fullscreen(!fullscreen_);
       return true;
@@ -1896,7 +1900,7 @@ void App::handle_menu(const SDL_Event& e) {
       case SDL_SCANCODE_LEFT: case SDL_SCANCODE_A: case SDL_SCANCODE_KP_4: ui_action(kLeft); break;
       case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_D: case SDL_SCANCODE_KP_6: ui_action(kRight); break;
       case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: ui_action(kAccept); break;
-      case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE: ui_action(kBack); break;
+      case SDL_SCANCODE_BACKSPACE: ui_action(kBack); break;
       case SDL_SCANCODE_Q: ui_action(kPrevTab); break;
       case SDL_SCANCODE_DELETE:
         if (overlay_ == Overlay::Seating) input_.clear_seats();
@@ -1990,7 +1994,7 @@ std::vector<App::MenuItem> App::menu_items() const {
     const auto choices = second_game_choices();
     for (std::size_t i = 0; i < choices.size(); ++i)
       pick.push_back({"This computer: " + choices[i]->title, "", kPickGame + static_cast<int>(i)});
-    pick.push_back({"Back", "", kPickBack, "Esc"});
+    pick.push_back({"Back", "", kPickBack, "Backspace"});
     return pick;
   }
   // The rest is on pages. The main page holds what is used most and one row for each group, the
@@ -2014,7 +2018,7 @@ std::vector<App::MenuItem> App::menu_items() const {
       if (picture ? picture_row(r.id) : pokemon_row(r.id)) out.push_back(r);
     }
     if (!out.empty()) {
-      out.push_back({"Back", "", kBackItem, "Esc", true});
+      out.push_back({"Back", "", kBackItem, "Backspace", true});
       return out;
     }
   }
@@ -2081,7 +2085,7 @@ std::vector<App::MenuItem> App::menu_rows() const {
   const bool gliden = std::string(kPresets[preset].rdp) == "gliden64";
   const bool online = online_game_ && net_.active();
   std::vector<MenuItem> items = {
-      {"Resume", "", kResume, "Esc"},
+      {"Resume", "", kResume, "Backspace"},
       {"Save state", online ? "off online" : "slot " + std::to_string(slot_), kSaveState, "F5"},
       {"Load state", online ? "off online" : "slot " + std::to_string(slot_), kLoadState, "F7"},
       {"State slot", std::to_string(slot_), kSlot},
@@ -2091,7 +2095,7 @@ std::vector<App::MenuItem> App::menu_rows() const {
       {"Resolution", res, kResolution},
       {"Overscan crop", std::to_string(static_cast<int>(std::lround(look.overscan * 100))) + "%", kOverscan},
       {"Volume", std::to_string(settings_.get_int("volume", 80)) + "%", kVolume, "F8/F9"},
-      {"Fullscreen", fullscreen_ ? "On" : "Off", kFullscreenItem, "F11"},
+      {"Fullscreen", fullscreen_ ? "On" : "Off", kFullscreenItem, "Esc"},
       {"Who's playing", std::to_string(input_.seated_count()) + (input_.seated_count() == 1 ? " player" : " players"), kPlayers, "F10"},
       {"Controls", "", kControlsItem},
       {"Link play", local_link_value(), kLocalLinkItem},
@@ -2538,7 +2542,7 @@ void App::draw_home() {
   chips.push_back({"B", "Back up", kHintBackup});
   chips.push_back({"C", "Controls", kHintControls});
   chips.push_back({"F10", "Who's playing", kHintPlayers});
-  chips.push_back({"F11", "Fullscreen", kHintFullscreen});
+  chips.push_back({"Esc", "Fullscreen", kHintFullscreen});
   chips.push_back({"F1", "Help", kHintHelp});
   float hx = margin - 14 * s;
   const float hy = H - footer_h + 18 * s, hh = 48 * s, hs = 19 * s;
@@ -2683,7 +2687,7 @@ void App::draw_menu() {
     }
     y += row;
   }
-  ui_.text(px + pw / 2, py + ph - 56 * s, "Up/Down or W/S choose     Left/Right change     Enter select     Esc back     Mouse: click",
+  ui_.text(px + pw / 2, py + ph - 56 * s, "Up/Down or W/S choose     Left/Right change     Enter select     Backspace back     Mouse: click",
            16 * s, kFaint, false, Align::Center);
   ui_.text(px + pw / 2, py + ph - 32 * s, "F12 screenshot     F1 all controls and shortcuts", 16 * s, kFaint, false,
            Align::Center);
@@ -2723,7 +2727,7 @@ void App::draw_seating() {
     ui_.text(W / 2, y0 + ch + 70 * s, "gamepads work better, and stick-spinning minigames are much easier on one.", 20 * s,
              rgb(0xF2C12E), false, Align::Center);
   }
-  ui_.text(W / 2, H - 130 * s, "Enter, Esc or B when everyone has joined.   Delete: start over", 20 * s, kDim, false,
+  ui_.text(W / 2, H - 130 * s, "Enter, Backspace or B when everyone has joined.   Delete: start over", 20 * s, kDim, false,
            Align::Center);
   draw_button(W / 2 - 8 * s, H - 92 * s, "Start over", s, false, false, kHitSeatingReset, 0, true);
   draw_button(W / 2 + 8 * s, H - 92 * s, "Done", s, true, false, kHitSeatingDone);
@@ -2759,7 +2763,7 @@ void App::draw_help() {
       {"Menu", "Back or Guide"},
   };
   const Row hotkeys[] = {
-      {"Esc", "Menu"}, {"F11 / Alt+Enter", "Fullscreen"}, {"F5 / F7", "Save / load state"},
+      {"Backspace", "Menu"}, {"Esc / F11 / Alt+Enter", "Fullscreen"}, {"F5 / F7", "Save / load state"},
       {"F8 / F9", "Volume down / up"}, {"F10", "Who's playing"}, {"F12", "Screenshot"}, {"Ctrl+R", "Reset"},
   };
   auto column = [&](float x, const char* title, const Row* rows, int n) {
